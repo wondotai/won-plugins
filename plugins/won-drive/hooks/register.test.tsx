@@ -211,8 +211,8 @@ test('full Build 28 panel parity across terminal and desktop surfaces (MCP-only 
     const ui = await $.ui.mount({ ...PANE, surface })
     await ui.press({ key: 'refresh' })
 
-    // No team selector dropdown in the pane — single-team client UX.
-    expect(await ui.find({ type: 'Select' }), `${surface}: no selector dropdown`).toBeUndefined()
+    // Multi-team accounts get a compact team switcher; single-team clients never see one.
+    expect(await ui.find({ key: 'team-select' }), `${surface}: multi-team switcher`).toBeDefined()
 
     // Sales MTD: 10000 + 14500 + 12000 + 18500 = $55,000, orders = 635, exact date range Nov 1–4
     expect(await ui.find({ type: 'Text', text: /^\$55,000$/ }), `${surface}: net sales`).toBeDefined()
@@ -644,6 +644,7 @@ test('MCP read_team_card loads cover photo, logo, avatar, and renamed Shopify st
   await flushMicrotasks()
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Select' })).toBeUndefined()
   expect((await ui.findAll({ type: 'Svg' })).length).toBeGreaterThanOrEqual(4)
   expect(await ui.find({ type: 'Link' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^\$90,000$/ })).toBeDefined()

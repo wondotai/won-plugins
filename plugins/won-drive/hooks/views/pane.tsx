@@ -25,12 +25,13 @@ import {
 const SHOWN_DECISIONS = 3
 const SHOWN_SOURCES = 6
 
-export type PaneKit = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button' | 'Link'> & {
+export type PaneKit = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button' | 'Select' | 'Link'> & {
   Svg?: Elements['desktop']['Svg']
 }
 
 export type PaneActions = {
   onRefresh: () => void | Promise<void>
+  onSelectTeam: (team: string) => void | Promise<void>
   onToggleLock: () => void | Promise<void>
   onToggleGoal: (goalId: string) => void | Promise<void>
   onToggleAllDecisions: () => void | Promise<void>
@@ -117,7 +118,7 @@ export function paneView(
   bodyColumns: number,
   actions: PaneActions,
 ): RenderElement {
-  const { Box, Text, Button, Link, Svg } = kit
+  const { Box, Text, Button, Select, Link, Svg } = kit
   const accent = v.card?.accent?.light ?? v.card?.accent?.night
   const sparkStroke = v.card?.accent?.night ?? v.card?.accent?.light ?? '#6366f1'
   const today = todayUtc()
@@ -300,6 +301,16 @@ export function paneView(
             </Button>
           </Box>
         </Box>
+
+        {/* Team switcher only appears for multi-team accounts; single-team clients never see a dropdown */}
+        {v.teams.length > 1 && (
+          <Select
+            key="team-select"
+            options={v.teams.map(name => ({ label: name, value: name }))}
+            value={v.team}
+            onSelect={actions.onSelectTeam}
+          />
+        )}
       </Box>
 
       {v.status === 'loading' && (

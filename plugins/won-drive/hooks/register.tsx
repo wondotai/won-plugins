@@ -117,12 +117,8 @@ function toolSpelling(server: string): string {
 }
 
 function showStatus($: EngineInterface, v: DriveView, options: Options): void {
-  if (v.locked && v.team) {
-    $.ui.status(`Drive locked: ${v.team}`)
-    return
-  }
-  if (!v.paneOpen && options.panel === 'off' && v.team) {
-    $.ui.status(`Drive: ${v.team}`)
+  if (!v.paneOpen && v.team && options.panel === 'off') {
+    $.ui.status(v.team)
     return
   }
   $.ui.status(undefined)
@@ -747,6 +743,7 @@ export const register: Register = (on, rawOptions) => {
       Box: table.Box,
       Text: table.Text,
       Button: table.Button,
+      Select: table.Select,
       Link: table.Link,
       // `ui.resolve` fills omitted elements with fragment stubs; only pass Svg on surfaces that draw it.
       ...(e.surface !== 'terminal' && 'Svg' in table ? { Svg: table.Svg } : {}),
@@ -754,6 +751,11 @@ export const register: Register = (on, rawOptions) => {
 
     const actions = {
       onRefresh: () => load($, options, { background: false }),
+      onSelectTeam: async (team: string) => {
+        if (!team || team === v.team) return
+        await $.store.set(TEAM_KEY, team)
+        await loadTeamData($, team, options)
+      },
       onToggleLock: async () => {
         const nextView = await update($, view, now => ({ ...now, locked: !now.locked }))
         showStatus($, nextView, options)
