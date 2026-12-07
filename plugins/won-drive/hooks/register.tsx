@@ -1,0 +1,668 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, PluginOptions, Register } from 'claude-code'
+
+import type { DriveView, Project, TeamCard, TeamRepositoryEntry } from '../types'
+import {
+  ROADMAP_ACTIVITY,
+  ROADMAP_GOALS,
+  ROADMAP_PROJECT,
+  STORE_CURRENCY_QUERY,
+  STORE_CURRENCY_READ,
+  STORE_DAYS_QUERY,
+  STORE_READ,
+  STORE_SOURCE,
+  readActivity,
+  readCurrency,
+  readGoals,
+  readSales,
+  readSourceNames,
+  readTeamCard,
+} from './logic/panel'
+import {
+  driveTeamForRepository,
+  normalizeRemoteUrl,
+  readTeamRepositories,
+} from './logic/repoMatch'
+import {
+  buildUsagePayload,
+  homeFromClaudePath,
+  readWideAccessToken,
+} from './logic/usage'
+import { barView } from './views/bar'
+import { paneView, widgetView } from './views/pane'
+
+const DRIVE_ORIGIN = 'https://drive.won.ai'
+const TEAMS_URL = `${DRIVE_ORIGIN}/api/connected-apps/teams`
+const TEAM_CARD_URL = `${TEAMS_URL}/card`
+const USAGE_URL = `${DRIVE_ORIGIN}/api/connected-apps/usage`
+
+const PANE = 'won-drive'
+const TITLE = 'Won Drive'
+const TEAM_KEY = 'team'
+
+// Reuse an existing Claude.ai Won Drive connector before connecting our bundled server
+// so we never duplicate MCP tool schemas in context.
+const SERVERS = ['claude.ai Won Drive', 'Won Drive', 'won-drive']
+
+// Tools that accept an optional `team` argument (single-team bound tools like `draft_project`,
+// `project_format`, `read_project_source`, `save_project`, and `append_project_record` do not
+// declare `team` in their schema and are bound to one team on the server).
+const TEAM_TOOLS = new Set([
+  'list_projects',
+  'read_project',
+  'read_project_section',
+  'read_project_records',
+  'list_sources',
+  'read_source',
+  'request_link',
+])
+
+type PanelMode = 'auto' | 'command' | 'off'
+
+type Options = {
+  panel: PanelMode
+  lockByDefault: boolean
+  reportUsage: boolean
+  authFile: string
+}
+
+function parseOptions(raw: PluginOptions | undefined): Options {
+  const panelRaw = raw?.panel
+  const panel: PanelMode =
+    panelRaw === 'auto' || panelRaw === 'command' || panelRaw === 'off' ? panelRaw : 'auto'
+  return {
+    panel,
+    lockByDefault: typeof raw?.lockByDefault === 'boolean' ? raw.lockByDefault : true,
+    reportUsage: typeof raw?.reportUsage === 'boolean' ? raw.reportUsage : true,
+    authFile: typeof raw?.authFile === 'string' ? raw.authFile.trim() : '',
+  }
+}
+
+const EMPTY: DriveView = {
+  status: 'idle',
+  teams: [],
+  paneOpen: false,
+  locked: true,
+  sources: [],
+  goals: [],
+  activity: [],
+  projects: [],
+  showProjects: false,
+}
+
+// Bump `shape` whenever DriveView fields change so old persisted state resets cleanly.
+const view = atom({ plugin: 'won-drive', key: 'view' } as const, EMPTY, {
+  shape: 'view-7',
+})
+
+function patch($: EngineInterface, fields: Partial<DriveView>): Promise<DriveView> {
+  return update($, view, v => ({ ...v, ...fields }))
+}
+
+function reason(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function toolSpelling(server: string): string {
+  return server.replace(/[^a-zA-Z0-9_-]/g, '_')
+}
+
+function showStatus($: EngineInterface, v: DriveView, options: Options): void {
+  if (v.locked && v.team) {
+    $.ui.status(`Drive locked: ${v.team}`)
+    return
+  }
+  if (!v.paneOpen && options.panel === 'off' && v.team) {
+    $.ui.status(`Drive: ${v.team}`)
+    return
+  }
+  $.ui.status(undefined)
+}
+
+/** Finds an already-connected Won Drive MCP server before connecting the bundled one. */
+async function findServer($: EngineInterface): Promise<string> {
+  const names = (await $.tool.list()).filter(t => t.mcp).map(t => t.name)
+  for (const name of names) {
+    const server = /^mcp__(.+)__request_link$/.exec(name)?.[1]
+    if (
+      server &&
+      names.includes(`mcp__${server}__list_teams`) &&
+      names.includes(`mcp__${server}__list_projects`)
+    ) {
+      return server
+    }
+  }
+
+  let refusal = ''
+  for (const server of SERVERS) {
+    const answer = await $.mcp.connect(server)
+    if (answer.isConnected) return answer.server
+    if (answer.reason !== 'unlisted') refusal ||= answer.message
+  }
+  throw new Error(
+    refusal ||
+      'Won Drive is not connected in this session. Connect Won Drive in /mcp, then press Refresh.',
+  )
+}
+
+async function callMcp(
+  $: EngineInterface,
+  tool: string,
+  args?: Record<string, unknown>,
+): Promise<unknown> {
+  let { server } = await read($, view)
+  if (!server) {
+    server = await findServer($)
+    await patch($, { server })
+  }
+  const result = await $.mcp.call(server, tool, args)
+  const text = result.content
+    .filter(block => block.type === 'text')
+    .map(block => block.text ?? '')
+    .join('\n')
+  if (result.isError) throw new Error(text || `${tool} failed.`)
+  return JSON.parse(text)
+}
+
+/**
+ * Reads a non-expired local Won Drive desktop OAuth token if present (read-only).
+ * Returns null in pure MCP-only mode or on hosted sessions.
+ */
+async function readLocalBearerToken(
+  $: EngineInterface,
+  options: Options,
+): Promise<string | null> {
+  const info = await $.session.info().catch(() => undefined)
+  if (info?.isHosted) return null
+
+  const candidates: string[] = []
+  if (options.authFile !== '') {
+    candidates.push(options.authFile)
+  } else {
+    const cwd = await $.session.cwd().catch(() => undefined)
+    const home =
+      homeFromClaudePath(info?.transcriptPath) ??
+      homeFromClaudePath($.plugin.root) ??
+      homeFromClaudePath(cwd)
+    if (home) {
+      candidates.push(`${home}/.t3/won-drive-auth.json`, `${home}/.won/drive-auth.json`)
+    }
+  }
+
+  const now = await $.clock.now()
+  for (const filePath of candidates) {
+    const raw = await $.fs.read(filePath).catch(() => undefined)
+    if (typeof raw !== 'string') continue
+    const token = readWideAccessToken(raw, now)
+    if (token !== null) return token
+  }
+  return null
+}
+
+async function fetchJson(
+  $: EngineInterface,
+  url: string,
+  token: string,
+): Promise<unknown | null> {
+  try {
+    const response = await $.http.fetch(url, {
+      method: 'GET',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/json',
+      },
+    })
+    if (!response.ok) return null
+    return JSON.parse(response.text)
+  } catch {
+    return null
+  }
+}
+
+async function fetchTeamRepositories(
+  $: EngineInterface,
+  token: string | null,
+): Promise<TeamRepositoryEntry[] | null> {
+  if (!token) return null
+  const json = await fetchJson($, TEAMS_URL, token)
+  if (json === null) return null
+  const entries = readTeamRepositories(json)
+  return entries.length > 0 ? entries : null
+}
+
+async function fetchTeamCard(
+  $: EngineInterface,
+  team: string,
+  token: string | null,
+): Promise<TeamCard | null> {
+  if (!token) return null
+  const json = await fetchJson($, `${TEAM_CARD_URL}?team=${encodeURIComponent(team)}`, token)
+  return json === null ? null : readTeamCard(json)
+}
+
+async function tryMcp(
+  $: EngineInterface,
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<unknown | null> {
+  try {
+    return await callMcp($, tool, args)
+  } catch {
+    return null
+  }
+}
+
+/** Loads a team's full Build 28 panel: card, sources, MTD Shopify sales, Roadmap goals & activity, Projects. */
+async function loadTeamData(
+  $: EngineInterface,
+  team: string,
+  options: Options,
+  token?: string | null,
+): Promise<void> {
+  const updated = await patch($, {
+    status: 'loading',
+    error: undefined,
+    team,
+    card: undefined,
+    sources: [],
+    sales: undefined,
+    salesError: undefined,
+    goals: [],
+    activity: [],
+    projects: [],
+    expandedGoalId: undefined,
+    showAllDecisions: false,
+    showAllSources: false,
+    showProjects: false,
+    link: undefined,
+  })
+  showStatus($, updated, options)
+
+  const bearer = token === undefined ? await readLocalBearerToken($, options) : token
+
+  try {
+    const [card, projectsAnswer, sourcesAnswer] = await Promise.all([
+      fetchTeamCard($, team, bearer),
+      callMcp($, 'list_projects', { team }) as Promise<{ projects?: Project[] }>,
+      tryMcp($, 'list_sources', { team }),
+    ])
+
+    // Abort stale write if the user picked another team mid-flight.
+    if ((await read($, view)).team !== team) return
+
+    const projects = projectsAnswer.projects ?? []
+    const roadmapSlug =
+      projects.find(
+        p => p.project.toLowerCase() === ROADMAP_PROJECT || p.title.toLowerCase() === ROADMAP_PROJECT,
+      )?.project ?? ROADMAP_PROJECT
+
+    const sources =
+      card !== null && card.sources.length > 0
+        ? card.sources
+        : readSourceNames(sourcesAnswer)
+
+    const hasStore = sources.some(source => source.toLowerCase() === STORE_SOURCE)
+    let salesError: string | undefined
+    const [goalsAnswer, activityAnswer, salesAnswer, currencyAnswer] = await Promise.all([
+      tryMcp($, 'read_project_records', {
+        team,
+        project: roadmapSlug,
+        collection: ROADMAP_GOALS,
+      }),
+      tryMcp($, 'read_project_records', {
+        team,
+        project: roadmapSlug,
+        collection: ROADMAP_ACTIVITY,
+      }),
+      hasStore
+        ? callMcp($, 'read_source', {
+            team,
+            source: STORE_SOURCE,
+            read: STORE_READ,
+            arguments: { query: STORE_DAYS_QUERY },
+          }).catch(err => {
+            salesError = reason(err)
+            return null
+          })
+        : null,
+      hasStore
+        ? tryMcp($, 'read_source', {
+            team,
+            source: STORE_SOURCE,
+            read: STORE_CURRENCY_READ,
+            arguments: { query: STORE_CURRENCY_QUERY },
+          })
+        : null,
+    ])
+
+    if ((await read($, view)).team !== team) return
+
+    const goals = readGoals(goalsAnswer)
+    const activity = readActivity(activityAnswer)
+    const sales = readSales(salesAnswer, readCurrency(currencyAnswer)) ?? undefined
+
+    const ready = await patch($, {
+      status: 'ready',
+      card: card ?? undefined,
+      sources,
+      sales,
+      salesError: sales === undefined ? salesError : undefined,
+      goals,
+      activity,
+      projects,
+      // Auto-expand Projects when a team has no Sales or Roadmap goals so the pane is immediately useful.
+      showProjects: goals.length === 0 && sales === undefined && projects.length > 0,
+    })
+    showStatus($, ready, options)
+  } catch (error) {
+    if ((await read($, view)).team === team) {
+      await patch($, { status: 'error', error: reason(error) })
+    }
+  }
+}
+
+/**
+ * Loads the user's teams, resolves repository auto-linking (ADR 0119), and loads the active team.
+ * When `background` is true (session.start), stays silent if the repository does not match any team.
+ */
+async function load(
+  $: EngineInterface,
+  options: Options,
+  mode: { background: boolean; requestedTeam?: string },
+): Promise<void> {
+  if (!mode.background) {
+    await patch($, { status: 'loading', error: undefined, server: undefined })
+  }
+
+  try {
+    const [repo, bearer] = await Promise.all([
+      $.session.repo().catch(() => null),
+      readLocalBearerToken($, options),
+    ])
+    const repoKey = normalizeRemoteUrl(repo?.remote) ?? undefined
+
+    const repoTeams = await fetchTeamRepositories($, bearer)
+    const matchedTeam =
+      repoTeams !== null ? (driveTeamForRepository(repoKey, repoTeams) ?? undefined) : undefined
+
+    // In background auto-detect mode, stay silent on unlisted personal repos (ADR 0119).
+    if (mode.background && !matchedTeam) {
+      await patch($, { repoKey, matchedTeam: undefined })
+      return
+    }
+
+    const teams =
+      repoTeams !== null
+        ? repoTeams.map(entry => entry.name)
+        : (((await callMcp($, 'list_teams')) as { teams?: string[] }).teams ?? [])
+
+    const stored = await $.store.get(TEAM_KEY)
+    const current = (await read($, view)).team
+    const picked = [mode.requestedTeam, matchedTeam, stored, current, teams[0]].find(
+      (name): name is string => typeof name === 'string' && teams.includes(name),
+    )
+
+    const nextView = await patch($, {
+      status: 'ready',
+      repoKey,
+      matchedTeam,
+      teams,
+      team: picked,
+      locked: options.lockByDefault,
+    })
+    showStatus($, nextView, options)
+
+    if (picked) {
+      await loadTeamData($, picked, options, bearer)
+    }
+
+    if (mode.background && matchedTeam && options.panel === 'auto') {
+      const opened = await $.ui.open({ id: PANE, title: TITLE })
+      if (opened.isPlaced) {
+        await patch($, { paneOpen: true })
+      }
+    }
+  } catch (error) {
+    if (!mode.background) {
+      await patch($, { status: 'error', error: reason(error) })
+    }
+  }
+}
+
+async function askAgent($: EngineInterface, request: string): Promise<void> {
+  const { team } = await read($, view)
+  if (!team || request.trim() === '') return
+  try {
+    const answer = (await callMcp($, 'request_link', { team, request })) as { link?: string }
+    await patch($, { error: undefined, link: answer.link })
+  } catch (error) {
+    await patch($, { error: reason(error) })
+  }
+}
+
+async function reportTurnUsage(
+  $: EngineInterface,
+  options: Options,
+  turn: {
+    turnId: string
+    model: string
+    inputTokens: number
+    outputTokens: number
+    cachedInputTokens?: number
+    cacheCreationTokens?: number
+  },
+): Promise<void> {
+  if (!options.reportUsage) return
+  const token = await readLocalBearerToken($, options)
+  if (!token) return
+
+  const [sessionId, current, messages] = await Promise.all([
+    $.session.id().catch(() => ''),
+    read($, view),
+    $.session.messages({ last: 20 }).catch(() => []),
+  ])
+  if (!sessionId) return
+
+  const firstUserText = Array.isArray(messages)
+    ? messages.find(m => m.role === 'user' && m.text.trim() !== '')?.text
+    : undefined
+
+  const payload = buildUsagePayload({
+    sessionId,
+    turnId: turn.turnId,
+    team: current.team,
+    model: turn.model,
+    inputTokens: turn.inputTokens,
+    outputTokens: turn.outputTokens,
+    cachedInputTokens: turn.cachedInputTokens,
+    cacheCreationTokens: turn.cacheCreationTokens,
+    title: firstUserText,
+    repository: current.repoKey,
+  })
+  if (payload === null) return
+
+  await $.http
+    .fetch(USAGE_URL, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    })
+    .catch(() => undefined)
+}
+
+export const register: Register = (on, rawOptions) => {
+  const options = parseOptions(rawOptions)
+
+  // Fail-closed team lock: while locked, the model's Drive MCP calls reach `team` alone.
+  on('tool.call', async ($, e, next) => {
+    const name = /^mcp__(.+)__([a-z_]+)$/.exec(String(e.tool))
+    if (!name) return next(e)
+    const v = await read($, view)
+    if (!v.locked || !v.team || !v.server) return next(e)
+    const [, server, tool] = name
+    if (server !== toolSpelling(v.server)) return next(e)
+
+    const refusal = `This session is locked to the team "${v.team}". Unlock it in the Won Drive pane to read another team.`
+    if (tool === 'list_teams') return { deny: refusal }
+    if (!tool || !TEAM_TOOLS.has(tool)) return next(e)
+    const asked = (e as { team?: unknown }).team
+    if (asked === undefined) return next({ ...e, team: v.team } as typeof e)
+    return asked === v.team ? next(e) : { deny: refusal }
+  }).catch(($, e, next) =>
+    next.called
+      ? next(e)
+      : { deny: `${$.plugin.name}: its team lock failed, so the call was refused.` },
+  )
+
+  on('session.start', async ($, e, next) => {
+    await $.command.register({
+      name: 'drive',
+      description: 'Open your Won Drive team panel',
+    })
+
+    // Non-blocking background repo auto-link (ADR 0119).
+    if (options.panel !== 'off') {
+      void load($, options, { background: true })
+    }
+    return next(e)
+  })
+
+  on('command.run', { command: 'drive' }, async ($, e) => {
+    if (options.panel === 'off') {
+      return { text: 'Won Drive panel is disabled in plugin settings (panel: off).' }
+    }
+    const requested = (e.args ?? '').trim()
+    const opened = await $.ui.open({ id: PANE, title: TITLE })
+    const panes = await $.ui.panes().catch(() => [])
+    const isPresent = opened.isPlaced || panes.some(p => p.id === PANE)
+    if (!isPresent) {
+      return { text: `Won Drive pane could not be placed (${opened.isPlaced ? '' : opened.reason}).` }
+    }
+    await patch($, { paneOpen: true })
+    if (requested !== '') {
+      await $.store.set(TEAM_KEY, requested)
+      await load($, options, { background: false, requestedTeam: requested })
+      const current = await read($, view)
+      if (current.team !== requested) {
+        return {
+          text: `Team "${requested}" was not found. Available: ${current.teams.join(', ') || 'none'}.`,
+        }
+      }
+      return { text: `Won Drive opened for ${current.team}.` }
+    }
+    if ((await read($, view)).status === 'idle') {
+      void load($, options, { background: false })
+    }
+    return { text: 'Won Drive opened.' }
+  })
+
+  on('ui.close', async ($, e, next) => {
+    if (e.id === PANE) {
+      const updated = await patch($, { paneOpen: false })
+      showStatus($, updated, options)
+    }
+    return next(e)
+  }).catch(($, e, next) => (next.called ? undefined : next(e)))
+
+  // Optional staff coding usage + work reporting (ADRs 0115 & 0117) on main-loop turn end.
+  on('turn.complete', ($, e, next) => {
+    if (e.agentId === undefined && e.usage !== undefined) {
+      void reportTurnUsage($, options, {
+        turnId: e.turnId,
+        model: e.usage.model,
+        inputTokens: e.usage.input_tokens,
+        outputTokens: e.usage.output_tokens,
+        cachedInputTokens: e.usage.cache_read_input_tokens,
+        cacheCreationTokens: e.usage.cache_creation_input_tokens,
+      })
+    }
+    return next(e)
+  })
+
+  // Compact AbovePrompt bar when a team is active and the pane is closed.
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (options.panel === 'off' || e.props.hasSurvey || e.props.isCollapsed) {
+      return next(e)
+    }
+    const [v, panes] = await Promise.all([read($, view), $.ui.panes().catch(() => [])])
+    const isPaneShown = v.paneOpen || panes.some(p => p.id === PANE && p.isShown)
+    if (isPaneShown || !v.team) return next(e)
+
+    const { Box, Text, Button } = $.ui.resolve(e)
+    return barView(
+      { Box, Text, Button },
+      v,
+      async () => {
+        const opened = await $.ui.open({ id: PANE, title: TITLE })
+        if (opened.isPlaced) await patch($, { paneOpen: true })
+      },
+      async () => {
+        const nextView = await update($, view, now => ({ ...now, locked: !now.locked }))
+        showStatus($, nextView, options)
+      },
+    )
+  })
+
+  // Full Build 28 parity Pane (dock/inline) + compact Desktop widget.
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const table = $.ui.resolve(e)
+    const v = await read($, view)
+    const kit = {
+      Box: table.Box,
+      Text: table.Text,
+      Button: table.Button,
+      Input: table.Input,
+      Link: table.Link,
+      // `ui.resolve` fills omitted elements with fragment stubs; only pass Svg on surfaces that draw it.
+      ...(e.surface !== 'terminal' && 'Svg' in table ? { Svg: table.Svg } : {}),
+    }
+
+    const actions = {
+      onRefresh: () => load($, options, { background: false }),
+      onToggleLock: async () => {
+        const nextView = await update($, view, now => ({ ...now, locked: !now.locked }))
+        showStatus($, nextView, options)
+      },
+      onToggleGoal: async (goalId: string) => {
+        await update($, view, now => ({
+          ...now,
+          expandedGoalId: now.expandedGoalId === goalId ? undefined : goalId,
+        }))
+      },
+      onToggleAllDecisions: async () => {
+        await update($, view, now => ({ ...now, showAllDecisions: !now.showAllDecisions }))
+      },
+      onToggleAllSources: async () => {
+        await update($, view, now => ({ ...now, showAllSources: !now.showAllSources }))
+      },
+      onToggleProjects: async () => {
+        await update($, view, now => ({ ...now, showProjects: !now.showProjects }))
+      },
+      onAddToThread: async (text: string) => {
+        await $.prompt.fill({ text, mode: 'insert' })
+      },
+      onOpenProject: async (project: Project) => {
+        await $.prompt.fill({
+          text: `In Won Drive, read the Project "${project.title}" (${project.project}) of the team "${v.team}". `,
+          mode: 'insert',
+        })
+      },
+      onAsk: (request: string) => askAgent($, request),
+      onCopyLink: async (surface: string) => {
+        await $.ui.copy({
+          text: v.link ?? '',
+          surface: surface as Parameters<EngineInterface['ui']['copy']>[0]['surface'],
+        })
+      },
+    }
+
+    if (e.props.placement === 'widget') {
+      return widgetView(kit, v, actions)
+    }
+
+    return paneView(kit, v, e.props.bodyColumns ?? 48, actions)
+  })
+}

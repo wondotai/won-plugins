@@ -1,0 +1,6 @@
+{
+  "won-drive": {
+    "type": "http",
+    "url": "${user_config.address}"
+  }
+}

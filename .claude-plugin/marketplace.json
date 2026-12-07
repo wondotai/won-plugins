@@ -1,0 +1,32 @@
+{
+  "name": "won-mods",
+  "description": "Official Won Drive plugins and mods for Claude Code.",
+  "owner": {
+    "name": "Won",
+    "email": "support@won.ai"
+  },
+  "plugins": [
+    {
+      "name": "won-drive",
+      "version": "0.5.0",
+      "description": "Won Drive team panel, whole-Project building & editing (save_project, draft_project), repository auto-linking, fail-closed team lock, Shopify MTD sparkline, Roadmap goals & decisions, and optional staff usage reporting.",
+      "author": {
+        "name": "Won",
+        "email": "support@won.ai",
+        "url": "https://won.ai"
+      },
+      "homepage": "https://drive.won.ai",
+      "repository": "https://github.com/wondotai/won-plugins",
+      "license": "MIT",
+      "keywords": [
+        "won",
+        "won-drive",
+        "mcp",
+        "dashboards",
+        "analytics",
+        "projects"
+      ],
+      "source": "./plugins/won-drive"
+    }
+  ]
+}

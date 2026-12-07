@@ -1,0 +1,60 @@
+{
+  "name": "won-drive",
+  "version": "0.5.0",
+  "description": "Won Drive team panel, whole-Project building & editing (save_project, draft_project), repository auto-linking, fail-closed team lock, Shopify MTD sparkline, Roadmap goals and decisions, and optional staff usage reporting.",
+  "author": {
+    "name": "Won",
+    "email": "support@won.ai",
+    "url": "https://won.ai"
+  },
+  "homepage": "https://drive.won.ai",
+  "repository": "https://github.com/wondotai/won-plugins",
+  "license": "MIT",
+  "keywords": [
+    "won",
+    "won-drive",
+    "mcp",
+    "dashboards",
+    "analytics",
+    "projects"
+  ],
+  "privacyPolicyUrl": "https://won.ai/privacy",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "address": {
+      "type": "string",
+      "title": "Drive address",
+      "description": "https://drive.won.ai/api/mcp/my-team connects your one team, and lets Claude draft pages there. A person with several teams uses https://drive.won.ai/api/mcp (reads every team) or https://drive.won.ai/api/mcp/team/<Team Name> (one of them).",
+      "default": "https://drive.won.ai/api/mcp/my-team"
+    },
+    "panel": {
+      "type": "string",
+      "title": "Team panel",
+      "description": "auto opens the Won Drive pane when the current repository matches a team; command opens it only when you run /drive or press Open; off disables the pane and AbovePrompt bar.",
+      "default": "auto",
+      "options": [
+        "auto",
+        "command",
+        "off"
+      ]
+    },
+    "lockByDefault": {
+      "type": "boolean",
+      "title": "Lock session to active team",
+      "description": "When enabled, Claude's Won Drive MCP tool calls are locked to the active team and calls naming another team are denied.",
+      "default": true
+    },
+    "reportUsage": {
+      "type": "boolean",
+      "title": "Report staff coding usage",
+      "description": "When a local Won Drive sign-in token is present, report per-turn token counts and hashed thread metadata to Drive's connected-apps usage ledger.",
+      "default": true
+    },
+    "authFile": {
+      "type": "string",
+      "title": "Local Drive auth file (optional)",
+      "description": "Optional path to a local Won Drive desktop OAuth token file (defaults to ~/.t3/won-drive-auth.json when present). Leave empty to use MCP-only mode.",
+      "default": ""
+    }
+  }
+}

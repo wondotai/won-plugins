@@ -1,0 +1,528 @@
+import type { SessionStartInput } from 'claude-code'
+import { expect, mock, test } from 'claude-code/testing'
+
+import { driveGoalStanding, goalPrompt, sparklinePoints } from './logic/panel'
+import { driveTeamForRepository, normalizeRemoteUrl } from './logic/repoMatch'
+import { sha256Hex } from './logic/usage'
+
+const SESSION: SessionStartInput = {
+  surface: 'desktop',
+  isInteractive: true,
+  cwd: '/Users/dev/acme-store',
+}
+
+const PANE = {
+  plugin: 'won-drive',
+  component: 'Pane',
+  requestId: 'won-drive',
+  props: {
+    title: 'Won Drive',
+    isFocused: false,
+    bodyColumns: 48,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 30 },
+    view: {},
+  },
+} as const
+
+const ABOVE_PROMPT = {
+  plugin: 'won-drive',
+  component: 'AbovePrompt',
+  props: {
+    hasSurvey: false,
+    isCollapsed: false,
+    isWorking: false,
+    bodyColumns: 80,
+    maxRows: 4,
+    scroll: { offset: 0, bodyRows: 4 },
+    view: {},
+  },
+} as const
+
+const text = (value: unknown) => ({
+  value: { content: [{ type: 'text', text: JSON.stringify(value) }], isError: false },
+})
+
+const VALID_AUTH_JSON = JSON.stringify({
+  version: 2,
+  wide: {
+    accessToken: 'tok-live-123',
+    refreshToken: 'ref-123',
+    expiresAt: Date.now() + 60 * 60_000,
+  },
+  teams: {},
+})
+
+async function flushMicrotasks(rounds = 8): Promise<void> {
+  for (let i = 0; i < rounds; i++) {
+    await Promise.resolve()
+  }
+}
+
+test('pure logic: remote URL normalization, repo precedence, SHA-256, and goalPrompt', () => {
+  expect(normalizeRemoteUrl('git@github.com:Wondotai/Won-HQ.git')).toBe('github.com/wondotai/won-hq')
+  expect(normalizeRemoteUrl('https://github.com/wondotai/won-hq.git')).toBe(
+    'github.com/wondotai/won-hq',
+  )
+  expect(normalizeRemoteUrl('ssh://git@github.com/wondotai/won-hq')).toBe(
+    'github.com/wondotai/won-hq',
+  )
+  expect(normalizeRemoteUrl('')).toBeNull()
+
+  const teams = [
+    { name: 'Won', repositories: ['github.com/wondotai'] },
+    { name: 'Acme Roasters', repositories: ['github.com/wondotai/acme-store'] },
+  ]
+  // Exact repo beats owner wildcard.
+  expect(driveTeamForRepository('github.com/wondotai/acme-store', teams)).toBe('Acme Roasters')
+  expect(driveTeamForRepository('github.com/wondotai/won-hq', teams)).toBe('Won')
+  expect(driveTeamForRepository('github.com/personal/side-project', teams)).toBeNull()
+
+  // Standard NIST SHA-256 vector for "abc".
+  expect(sha256Hex('abc')).toBe(
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+  )
+
+  expect(driveGoalStanding('In Progress')).toBe('active')
+  expect(driveGoalStanding('Blocked')).toBe('paused')
+  expect(driveGoalStanding('Planned')).toBe('planned')
+  expect(driveGoalStanding('Shipped')).toBe('done')
+
+  expect(sparklinePoints([10, 20, 30], 100, 24)).toBe('0.0,22.0 50.0,12.0 100.0,2.0')
+
+  const prompt = goalPrompt(
+    'Acme',
+    {
+      id: 'g1',
+      name: 'Checkout Speed',
+      state: 'In Progress',
+      owner: 'Taylor',
+      target: '2026-12-15',
+      status: 'Cutting bundle size',
+      outcome: 'Sub-1s LCP',
+      link: 'https://drive.won.ai/g1',
+    },
+    [{ id: 'a1', date: '2026-12-01', kind: 'Decision', text: 'Use edge cache', goal: 'g1' }],
+  )
+  expect(prompt).toContain('Acme goal: Checkout Speed (In Progress)')
+  expect(prompt).toContain('Outcome: Sub-1s LCP')
+  expect(prompt).toContain('- 2026-12-01: Use edge cache')
+})
+
+test('full Build 28 panel parity across terminal and desktop surfaces (MCP-only mode)', async ($, on) => {
+  const filled: string[] = []
+  const stored: Record<string, unknown> = {}
+
+  on('ui.status', () => ({ value: undefined }))
+  on('session.info', () => ({ value: { transcriptPath: '', isHosted: true } }))
+  on('session.repo', () => ({ value: null }))
+  on('tool.list', () => ({ value: [] }))
+  on('mcp.connect', (_, e) => ({ value: { isConnected: true, server: e.server } }))
+  on('store.get', (_, e) => ({ value: stored[e.key] }))
+  on('store.set', (_, e) => {
+    stored[e.key] = e.value
+    return { value: undefined }
+  })
+  on('prompt.fill', (_, e) => {
+    filled.push(e.text)
+    return { isFilled: true, text: e.text, cursor: e.text.length }
+  })
+
+  on('mcp.call', (_, e) => {
+    if (e.tool === 'list_teams') return text({ teams: ['Acme', 'Globex'] })
+    if (e.tool === 'list_sources') {
+      return text({
+        sources: ['Shopify', 'Klaviyo', 'Meta Ads', 'GA4', 'BigQuery', 'Okendo', 'Recharge'],
+      })
+    }
+    if (e.tool === 'list_projects') {
+      return text({
+        team: e.args?.team,
+        projects: [
+          { project: 'scorecard', title: 'Scorecard', sections: ['data'] },
+          { project: 'plan', title: 'Plan', folder: 'Other', sections: ['markdown'] },
+        ],
+      })
+    }
+    if (e.tool === 'read_project_records') {
+      const col = e.args?.collection
+      if (col === 'goals') {
+        return text({
+          records: [
+            { id: 'g-done', data: { name: 'Old Launch', state: 'Shipped' } },
+            { id: 'g-planned', data: { name: 'Q1 Retention', state: 'Planned', owner: 'Meghan' } },
+            {
+              id: 'g-active',
+              data: {
+                name: 'Holiday Checkout',
+                state: 'In Progress',
+                owner: 'Taylor',
+                target: '2026-12-15',
+                status: 'QA in staging',
+                outcome: '+12% CVR',
+                link: 'https://drive.won.ai/w/globex/goals/g-active',
+              },
+            },
+          ],
+        })
+      }
+      return text({
+        records: [
+          {
+            id: 'd1',
+            data: {
+              date: '2026-12-01',
+              kind: 'Decision',
+              text: 'Ship express pay first',
+              goal: { id: 'g-active' },
+            },
+          },
+          { id: 'd2', data: { date: '2026-11-28', kind: 'Decision', text: 'Keep free shipping at $50' } },
+          { id: 'd3', data: { date: '2026-11-25', kind: 'Decision', text: 'Pause TikTok spend' } },
+          { id: 'd4', data: { date: '2026-11-20', kind: 'Decision', text: 'Move email to Klaviyo' } },
+          {
+            id: 's1',
+            data: { date: '2026-11-30', kind: 'Shipped', text: 'Cart drawer v2', goal: { id: 'g-active' } },
+          },
+        ],
+      })
+    }
+    if (e.tool === 'read_source') {
+      if (e.args?.read === 'graphql_query') {
+        return text({ data: { data: { shop: { currencyCode: 'USD' } } } })
+      }
+      return text({
+        source: 'Shopify',
+        rows: [
+          { day: '2026-11-01', net_sales: 10000, orders: 120 },
+          { day: '2026-11-02', net_sales: 14500, orders: 165 },
+          { day: '2026-11-03', net_sales: 12000, orders: 140 },
+          { day: '2026-11-04', net_sales: 18500, orders: 210 },
+        ],
+      })
+    }
+    return text({ team: e.args?.team, link: 'https://drive.won.ai/ask?team=Globex' })
+  })
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    await ui.press({ key: 'refresh' })
+
+    // No team selector dropdown in the pane — single-team client UX.
+    expect(await ui.find({ type: 'Select' }), `${surface}: no selector dropdown`).toBeUndefined()
+
+    // Sales MTD: 10000 + 14500 + 12000 + 18500 = $55,000, orders = 635
+    expect(await ui.find({ type: 'Text', text: /^\$55,000$/ }), `${surface}: net sales`).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^635 orders$/ }), `${surface}: orders`).toBeDefined()
+
+    // Desktop gets <Svg> hero + area sparkline; terminal gets Unicode block sparkline.
+    if (surface === 'desktop') {
+      expect(await ui.find({ type: 'Svg' }), 'desktop: svg hero/sparkline').toBeDefined()
+    } else {
+      expect(await ui.find({ type: 'Text', text: /[▁▂▃▄▅▆▇█]{3,}/ }), 'terminal: text sparkline').toBeDefined()
+    }
+
+    // Done goal filtered out; open goals rendered and expandable with "Add to thread".
+    expect(await ui.find({ key: 'goal:g-done' }), `${surface}: done goal hidden`).toBeUndefined()
+    expect(await ui.find({ key: 'goal:g-active' }), `${surface}: active goal visible`).toBeDefined()
+    await ui.press({ key: 'goal:g-active' })
+    expect(await ui.find({ key: 'add-goal:g-active' }), `${surface}: add-goal button`).toBeDefined()
+    await ui.press({ key: 'add-goal:g-active' })
+    expect(filled.at(-1)).toContain('Acme goal: Holiday Checkout (In Progress)')
+    expect(filled.at(-1)).toContain('- 2026-12-01: Ship express pay first')
+
+    // Decisions show 3 by default, then all 4 on toggle.
+    expect(await ui.find({ type: 'Text', text: /Move email to Klaviyo/ }), `${surface}: 4th decision hidden`).toBeUndefined()
+    await ui.press({ key: 'decisions-toggle' })
+    expect(await ui.find({ type: 'Text', text: /Move email to Klaviyo/ }), `${surface}: 4th decision shown`).toBeDefined()
+
+    // Sources show +1 toggle when > 6.
+    expect(await ui.find({ key: 'sources-more' }), `${surface}: sources +1`).toBeDefined()
+    await ui.press({ key: 'sources-more' })
+    expect(await ui.find({ type: 'Text', text: /Recharge/ }), `${surface}: 7th source shown`).toBeDefined()
+
+    // Projects toggle + click to insert prompt.
+    await ui.press({ key: 'projects-toggle' })
+    await ui.press({ key: 'project:plan' })
+    expect(filled.at(-1)).toBe(
+      'In Won Drive, read the Project "Plan" (plan) of the team "Acme". ',
+    )
+
+    // Ask the Agent input.
+    await ui.input({ key: 'ask', text: 'Summarize retention' })
+    expect(await ui.find({ key: 'copy' }), `${surface}: copy link button`).toBeDefined()
+
+    await ui.unmount()
+  }
+})
+
+test('Desktop widget and AbovePrompt bar render cleanly', async ($, on) => {
+  let currentPanes: { id: string; title: string; isShown: boolean; isFocused: boolean; isPlaced: boolean }[] = []
+  on('ui.panes', () => ({ value: currentPanes }))
+  on('ui.status', () => ({ value: undefined }))
+  on('session.info', () => ({ value: { transcriptPath: '', isHosted: true } }))
+  on('session.repo', () => ({ value: null }))
+  on('tool.list', () => ({ value: [] }))
+  on('mcp.connect', (_, e) => ({ value: { isConnected: true, server: e.server } }))
+  on('store.get', () => ({ value: undefined }))
+  on('mcp.call', (_, e) => {
+    if (e.tool === 'list_teams') return text({ teams: ['Acme'] })
+    if (e.tool === 'list_sources') return text({ sources: ['Shopify'] })
+    if (e.tool === 'read_project_records' && e.args?.collection === 'goals') {
+      return text({ records: [{ id: 'g1', data: { name: 'Grow AOV', state: 'In Progress' } }] })
+    }
+    if (e.tool === 'read_source' && e.args?.read === 'graphql_query') {
+      return text({ data: { data: { shop: { currencyCode: 'USD' } } } })
+    }
+    if (e.tool === 'read_source') {
+      return text({ source: 'Shopify', rows: [{ day: '2026-11-01', net_sales: 25000, orders: 200 }] })
+    }
+    return text({ projects: [], records: [] })
+  })
+
+  // Load via widget mount.
+  const widget = await $.ui.mount({
+    ...PANE,
+    surface: 'desktop',
+    props: { ...PANE.props, placement: 'widget' },
+  })
+  await widget.press({ key: 'refresh' })
+  expect(await widget.find({ type: 'Text', text: /^\$25,000$/ })).toBeDefined()
+  expect(await widget.find({ type: 'Text', text: /200 orders · MTD/ })).toBeDefined()
+  expect(await widget.find({ type: 'Text', text: /1 open goal/ })).toBeDefined()
+  await widget.unmount()
+
+  // With pane closed, AbovePrompt renders summary bar with Open button.
+  currentPanes = []
+  const bar = await $.ui.mount({ ...ABOVE_PROMPT, surface: 'terminal' })
+  expect(await bar.find({ type: 'Text', text: /^Acme$/ })).toBeDefined()
+  expect(await bar.find({ key: 'bar-open' })).toBeDefined()
+  await bar.unmount()
+
+  // Hides AbovePrompt when Desktop already shows the pane.
+  currentPanes = [{ id: 'won-drive', title: 'Won Drive', isShown: true, isFocused: false, isPlaced: true }]
+  const hiddenBar = await $.ui.mount({ ...ABOVE_PROMPT, surface: 'desktop' })
+  expect(await hiddenBar.find({ key: 'bar-open' })).toBeUndefined()
+  await hiddenBar.unmount()
+
+  // Yields when a survey is active.
+  currentPanes = []
+  const surveyBar = await $.ui.mount({
+    ...ABOVE_PROMPT,
+    surface: 'terminal',
+    props: { ...ABOVE_PROMPT.props, hasSurvey: true },
+  })
+  expect(await surveyBar.find({ key: 'bar-open' })).toBeUndefined()
+  await surveyBar.unmount()
+})
+
+test('ADR 0119 repo auto-link + ADR 0121 card + ADR 0115/0117 staff usage reporting', async ($, on) => {
+  const postedUsage: Record<string, unknown>[] = []
+  let openedPane = false
+
+  const clock = mock.clock(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('ui.status', () => ({ value: undefined }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.info', () => ({
+    value: { transcriptPath: '/Users/dev/.claude/projects/abc/transcript.jsonl', isHosted: false },
+  }))
+  on('session.repo', () => ({
+    value: {
+      root: '/Users/dev/acme-store',
+      remote: 'git@github.com:wondotai/acme-store.git',
+      internal: false,
+      name: null,
+    },
+  }))
+  on('session.id', () => ({ value: 'sess-42' }))
+  on('session.messages', () => ({
+    value: [{ role: 'user', text: 'Fix checkout shipping threshold', toolUses: [] }],
+  }))
+  on('fs.read', (_, e) => {
+    if (e.path === '/Users/dev/.t3/won-drive-auth.json') return { value: VALID_AUTH_JSON }
+    return { deny: 'ENOENT' }
+  })
+  on('http.fetch', (_, e) => {
+    if (e.url === 'https://drive.won.ai/api/connected-apps/teams') {
+      return {
+        value: {
+          status: 200,
+          ok: true,
+          headers: {},
+          text: JSON.stringify({
+            teams: [
+              { name: 'Won', repositories: ['github.com/wondotai'] },
+              { name: 'Acme Roasters', repositories: ['github.com/wondotai/acme-store'] },
+            ],
+          }),
+        },
+      }
+    }
+    if (e.url.startsWith('https://drive.won.ai/api/connected-apps/teams/card?team=')) {
+      return {
+        value: {
+          status: 200,
+          ok: true,
+          headers: {},
+          text: JSON.stringify({
+            team: {
+              name: 'Acme Roasters',
+              website: 'https://example.com',
+              accent: { light: '#111111', night: '#f59e0b' },
+              agent: { name: 'Ava', avatar: null, portrait: null },
+              sources: ['Shopify', 'Klaviyo'],
+              work: { threads: 14, turns: 88, tokens: 420000, partial: false },
+            },
+          }),
+        },
+      }
+    }
+    if (e.url === 'https://drive.won.ai/api/connected-apps/usage') {
+      const rawBody = typeof e.init?.body === 'string' ? e.init.body : '{}'
+      postedUsage.push(JSON.parse(rawBody))
+      return { value: { status: 200, ok: true, headers: {}, text: '{"recorded":true}' } }
+    }
+    return { value: { status: 404, ok: false, headers: {}, text: '' } }
+  })
+  on('tool.list', () => ({ value: [] }))
+  on('mcp.connect', (_, e) => ({ value: { isConnected: true, server: e.server } }))
+  on('mcp.call', () => text({ projects: [], records: [], rows: [] }))
+  on('store.get', () => ({ value: undefined }))
+  on('ui.open', () => {
+    openedPane = true
+    return { value: { isPlaced: true } }
+  })
+
+  // Trigger session.start → background repo auto-link + card load + pane auto-open.
+  await $.session.start(SESSION)
+  await clock.advance(50)
+  await flushMicrotasks()
+
+  expect(openedPane).toBe(true)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Svg' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^14$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^420K$/ })).toBeDefined()
+  await ui.unmount()
+
+  // Trigger main-loop turn.complete → posts hashed usage payload to Drive.
+  await $.turn.complete({
+    reason: 'answer',
+    answer: 'Fixed it.',
+    durationMs: 1200,
+    isAborted: false,
+    turnId: 'turn-1',
+    usage: {
+      model: 'claude-sonnet-4-6',
+      input_tokens: 1500,
+      output_tokens: 400,
+      cache_read_input_tokens: 8000,
+      cache_creation_input_tokens: 200,
+    },
+  })
+  await clock.advance(50)
+  await flushMicrotasks()
+
+  expect(postedUsage.length).toBe(1)
+  expect(postedUsage[0]?.team).toBe('Acme Roasters')
+  expect(postedUsage[0]?.provider).toBe('claude')
+  expect(postedUsage[0]?.model).toBe('claude-sonnet-4-6')
+  expect(postedUsage[0]?.inputTokens).toBe(1500)
+  expect(postedUsage[0]?.outputTokens).toBe(400)
+  expect((postedUsage[0]?.work as { title?: string })?.title).toBe(
+    'Fix checkout shipping threshold',
+  )
+  expect((postedUsage[0]?.work as { repository?: string })?.repository).toBe(
+    'github.com/wondotai/acme-store',
+  )
+})
+
+test('unlisted personal repository stays silent on session.start', async ($, on) => {
+  let openedPane = false
+  const clock = mock.clock(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('ui.status', () => ({ value: undefined }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.info', () => ({
+    value: { transcriptPath: '/Users/dev/.claude/projects/abc/transcript.jsonl', isHosted: false },
+  }))
+  on('session.repo', () => ({
+    value: {
+      root: '/Users/dev/notes',
+      remote: 'git@github.com:example/personal.git',
+      internal: false,
+      name: null,
+    },
+  }))
+  on('fs.read', () => ({ value: VALID_AUTH_JSON }))
+  on('http.fetch', () => ({
+    value: {
+      status: 200,
+      ok: true,
+      headers: {},
+      text: JSON.stringify({
+        teams: [{ name: 'Won', repositories: ['github.com/wondotai'] }],
+      }),
+    },
+  }))
+  on('ui.open', () => {
+    openedPane = true
+    return { value: { isPlaced: true } }
+  })
+
+  await $.session.start(SESSION)
+  await clock.advance(50)
+  await flushMicrotasks()
+
+  expect(openedPane).toBe(false)
+  const bar = await $.ui.mount({ ...ABOVE_PROMPT, surface: 'terminal' })
+  expect(await bar.find({ key: 'bar-open' })).toBeUndefined()
+  await bar.unmount()
+})
+
+test('fail-closed team lock refuses cross-team calls and fills omitted team', async ($, on) => {
+  const reached: Record<string, unknown>[] = []
+  on('ui.status', () => ({ value: undefined }))
+  on('session.info', () => ({ value: { transcriptPath: '', isHosted: true } }))
+  on('session.repo', () => ({ value: null }))
+  on('tool.list', () => ({ value: [] }))
+  on('mcp.connect', () => ({ value: { isConnected: true, server: 'won-drive' } }))
+  on('mcp.call', (_, e) =>
+    text(e.tool === 'list_teams' ? { teams: ['Acme', 'Globex'] } : { projects: [], records: [] }),
+  )
+  on('store.get', () => ({ value: 'Acme' }))
+  on('tool.call', (_, e) => {
+    reached.push(e)
+    return { result: {} }
+  })
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+
+  const drive = (tool: string, args: Record<string, unknown> = {}) =>
+    $.tool.call({ tool: `mcp__won-drive__${tool}`, ...args })
+
+  expect((await drive('read_project', { team: 'Globex', project: 'plan' })).deny).toMatch(
+    /locked to the team "Acme"/,
+  )
+  expect((await drive('list_teams')).deny).toMatch(/locked to the team "Acme"/)
+  expect((await drive('read_project', { team: 'Acme', project: 'plan' })).deny).toBeUndefined()
+  expect((await drive('list_projects')).deny).toBeUndefined()
+  expect(reached.map(e => e.team)).toEqual(['Acme', 'Acme'])
+  // Single-team bound write/format tools do not declare `team` and must not have `team` injected.
+  for (const boundTool of ['draft_project', 'project_format', 'read_project_source', 'save_project']) {
+    const before = reached.length
+    expect((await drive(boundTool, { title: 'Test' })).deny).toBeUndefined()
+    expect(reached[before]).not.toHaveProperty('team')
+  }
+  // Non-Drive tools pass untouched.
+  expect((await $.tool.call({ tool: 'mcp__other__read_project', team: 'Globex' })).deny).toBeUndefined()
+
+  await ui.press({ key: 'lock' })
+  expect((await drive('read_project', { team: 'Globex', project: 'plan' })).deny).toBeUndefined()
+  await ui.unmount()
+})
