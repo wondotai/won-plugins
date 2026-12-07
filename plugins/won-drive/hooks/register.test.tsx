@@ -584,3 +584,71 @@ test('/drive-build command submits a Drive page-building prompt', async ($, on) 
   expect(submitted[0]).toContain('won-drive:drive-build')
   expect(submitted[0]).toContain('Klaviyo campaign calendar')
 })
+
+test('MCP read_team_card loads cover photo, logo, avatar, and renamed Shopify store with no local auth file', async ($, on) => {
+  const clock = mock.clock(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.status', () => ({ value: undefined }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.info', () => ({ value: { transcriptPath: '', isHosted: true } }))
+  on('session.repo', () => ({ value: null }))
+  on('tool.list', () => ({ value: [] }))
+  on('mcp.connect', () => ({ value: { isConnected: true, server: 'won-drive' } }))
+  on('store.get', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('mcp.call', (_, e) => {
+    if (e.tool === 'list_teams') return text({ teams: ['Acme'] })
+    if (e.tool === 'read_team_card') {
+      return text({
+        team: {
+          name: 'Acme',
+          website: 'https://example.com',
+          accent: { light: '#003e3c', night: '#6bcac5' },
+          logo: { alt: 'Acme', image: 'logo1', monochrome: true },
+          masthead: { alt: 'Cover', image: 'mast1' },
+          agent: { name: 'Ava', avatar: '/agent-portraits/bear.jpg' },
+          sources: ['Acme Store', 'Klaviyo'],
+        },
+        images: {
+          mastheadDataUrl: 'data:image/jpeg;base64,AAAA',
+          logoDataUrl: 'data:image/png;base64,BBBB',
+          logoAspect: 1,
+          avatarDataUrl: 'data:image/jpeg;base64,CCCC',
+        },
+      })
+    }
+    if (e.tool === 'list_sources') {
+      return text({
+        sources: [
+          { source: 'shopify', name: 'Acme Store', reads: [{ read: 'shopifyql_query' }, { read: 'graphql_query' }] },
+        ],
+      })
+    }
+    if (e.tool === 'read_source' && e.args?.read === 'graphql_query') {
+      return text({ data: { data: { shop: { currencyCode: 'USD' } } } })
+    }
+    if (e.tool === 'read_source' && e.args?.read === 'shopifyql_query') {
+      return text({
+        source: 'Shopify',
+        rows: [
+          { day: '2026-12-01', net_sales: 40000, orders: 500 },
+          { day: '2026-12-07', net_sales: 50000, orders: 600 },
+        ],
+      })
+    }
+    return text({ projects: [], records: [] })
+  })
+
+  await $.session.start(SESSION)
+  await clock.advance(50)
+  await flushMicrotasks()
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Svg', alt: 'Cover' })).toBeDefined()
+  expect(await ui.find({ type: 'Svg', alt: 'Acme' })).toBeDefined()
+  expect(await ui.find({ type: 'Svg', alt: 'Ava' })).toBeDefined()
+  expect(await ui.find({ type: 'Link', label: 'example.com' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\$90,000$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Dec 1–7$/ })).toBeDefined()
+  await ui.unmount()
+})

@@ -80,6 +80,14 @@ export function readTeamCard(answer: unknown): TeamCard | null {
           monochrome: card.logo.monochrome === true,
         }
       : null
+  const mastheadImage = isRecord(card.masthead) ? imageId(card.masthead.image) : null
+  const masthead =
+    mastheadImage !== null && isRecord(card.masthead)
+      ? {
+          alt: text(card.masthead.alt, 120),
+          image: mastheadImage,
+        }
+      : null
   const agentName = isRecord(card.agent) ? text(card.agent.name, 120) : null
   const work = isRecord(card.work)
     ? {
@@ -97,6 +105,7 @@ export function readTeamCard(answer: unknown): TeamCard | null {
         ? { light: accent.light, night: accent.night }
         : null,
     logo,
+    masthead,
     agent:
       agentName === null || !isRecord(card.agent)
         ? null
@@ -137,6 +146,54 @@ export function readSourceNames(answer: unknown): string[] {
     }
   }
   return names.slice(0, 60)
+}
+
+/** Finds the exact `source` ID for a team's Shopify connection from `list_sources`, even if renamed. */
+export function findShopifySource(answer: unknown): string | null {
+  if (!isRecord(answer) || !Array.isArray(answer.sources)) return null
+  for (const item of answer.sources) {
+    if (typeof item === 'string') {
+      if (item.trim().toLowerCase() === STORE_SOURCE) return STORE_SOURCE
+      continue
+    }
+    if (!isRecord(item)) continue
+    const id = text(item.source, 120) ?? text(item.id, 120)
+    const name = text(item.name, 120)
+    const reads = Array.isArray(item.reads) ? item.reads : []
+    const hasShopifyQl = reads.some(r => isRecord(r) && text(r.read, 80) === STORE_READ)
+    if (hasShopifyQl && id !== null) return id
+    if (id?.toLowerCase() === STORE_SOURCE) return id
+    if (name?.toLowerCase() === STORE_SOURCE) return id ?? STORE_SOURCE
+  }
+  return null
+}
+
+/** Extracts inline image data URLs returned by MCP `read_team_card({ images: true })`. */
+export function readTeamCardImages(answer: unknown): {
+  mastheadDataUrl?: string
+  logoDataUrl?: string
+  logoAspect?: number
+  avatarDataUrl?: string
+} {
+  const images = isRecord(answer) && isRecord(answer.images) ? answer.images : null
+  if (!images) return {}
+  const dataUrl = (value: unknown) =>
+    typeof value === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)
+      ? value
+      : undefined
+  const mastheadDataUrl = dataUrl(images.mastheadDataUrl)
+  const logoDataUrl = dataUrl(images.logoDataUrl)
+  const avatarDataUrl = dataUrl(images.avatarDataUrl)
+  const logoAspect =
+    typeof images.logoAspect === 'number' && Number.isFinite(images.logoAspect) && images.logoAspect > 0
+      ? images.logoAspect
+      : undefined
+  return {
+    ...(mastheadDataUrl ? { mastheadDataUrl } : {}),
+    ...(logoDataUrl ? { logoDataUrl } : {}),
+    ...(logoAspect !== undefined ? { logoAspect } : {}),
+    ...(avatarDataUrl ? { avatarDataUrl } : {}),
+  }
 }
 
 function records(answer: unknown): { id: string; data: Record<string, unknown> }[] {
@@ -357,6 +414,18 @@ export function sparklineSvg(
     ? `<circle cx="${last.x}" cy="${last.y}" r="3" fill="${safeStroke}"/><circle cx="${last.x}" cy="${last.y}" r="5.5" fill="${safeStroke}" fill-opacity="0.18"/>`
     : ''
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${safeStroke}" stop-opacity="0.22"/><stop offset="100%" stop-color="${safeStroke}" stop-opacity="0.0"/></linearGradient></defs><path d="${area}" fill="url(#g)"/><polyline points="${line}" fill="none" stroke="${safeStroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>${dot}</svg>`
+}
+
+/** Renders a sleek full-bleed cover photo (masthead) banner inside an SVG container. */
+export function mastheadSvg(dataUrl: string, width = 460, height = 72): string {
+  const safeUrl = escapeXml(dataUrl)
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><defs><clipPath id="mh-r"><rect width="${width}" height="${height}" rx="8"/></clipPath></defs><image href="${safeUrl}" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice" clip-path="url(#mh-r)"/><rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="8" fill="none" stroke="currentColor" stroke-opacity="0.1"/></svg>`
+}
+
+/** Renders a subtle accent bar when a team has brand accent colors but no cover photo. */
+export function accentBarSvg(accent = '#18181b', width = 460): string {
+  const safeAccent = /^#[0-9a-f]{6}$/i.test(accent) ? accent : '#18181b'
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} 4" width="${width}" height="4"><rect width="${width}" height="4" rx="2" fill="${safeAccent}"/></svg>`
 }
 
 /** Renders an inline brand logo data URL inside a crisp SVG container. */

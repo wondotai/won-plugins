@@ -11,6 +11,7 @@ import {
   STORE_DAYS_QUERY,
   STORE_READ,
   STORE_SOURCE,
+  findShopifySource,
   pngAspectRatio,
   readActivity,
   readCurrency,
@@ -18,6 +19,7 @@ import {
   readSales,
   readSourceNames,
   readTeamCard,
+  readTeamCardImages,
 } from './logic/panel'
 import {
   driveTeamForRepository,
@@ -54,6 +56,7 @@ const SERVERS = ['claude.ai Won Drive', 'Won Drive', 'won-drive']
 // `project_format`, `read_project_source`, `save_project`, and `append_project_record` do not
 // declare `team` in their schema and are bound to one team on the server).
 const TEAM_TOOLS = new Set([
+  'read_team_card',
   'list_projects',
   'read_project',
   'read_project_section',
@@ -336,6 +339,7 @@ async function loadTeamData(
     error: undefined,
     team,
     card: undefined,
+    mastheadDataUrl: undefined,
     logoDataUrl: undefined,
     logoAspect: undefined,
     agentAvatarDataUrl: undefined,
@@ -355,7 +359,8 @@ async function loadTeamData(
   const bearer = token === undefined ? await readLocalBearerToken($, options) : token
 
   try {
-    const [card, projectsAnswer, sourcesAnswer] = await Promise.all([
+    const [mcpCardAnswer, restCard, projectsAnswer, sourcesAnswer] = await Promise.all([
+      tryMcp($, 'read_team_card', { team, images: true }),
       fetchTeamCard($, team, bearer),
       callMcp($, 'list_projects', { team }) as Promise<{ projects?: Project[] }>,
       tryMcp($, 'list_sources', { team }),
@@ -363,6 +368,10 @@ async function loadTeamData(
 
     // Abort stale write if the user picked another team mid-flight.
     if ((await read($, view)).team !== team) return
+
+    const mcpCard = readTeamCard(mcpCardAnswer)
+    const mcpImages = readTeamCardImages(mcpCardAnswer)
+    const card = mcpCard ?? restCard
 
     const projects = projectsAnswer.projects ?? []
     const roadmapSlug =
@@ -375,15 +384,18 @@ async function loadTeamData(
         ? card.sources
         : readSourceNames(sourcesAnswer)
 
-    const hasStore = sources.some(source => source.toLowerCase() === STORE_SOURCE)
+    const shopifySource =
+      findShopifySource(sourcesAnswer) ??
+      (sources.some(source => source.toLowerCase() === STORE_SOURCE) ? STORE_SOURCE : null)
+
     const logoUrl =
-      bearer && card?.logo?.image
+      !mcpImages.logoDataUrl && bearer && card?.logo?.image
         ? `${TEAM_IMAGE_URL}?team=${encodeURIComponent(team)}&image=${encodeURIComponent(card.logo.image)}`
         : null
     const avatarUrl =
-      bearer && card?.agent?.portrait
+      !mcpImages.avatarDataUrl && bearer && card?.agent?.portrait
         ? `${TEAM_IMAGE_URL}?team=${encodeURIComponent(team)}&image=${encodeURIComponent(card.agent.portrait)}`
-        : card?.agent?.avatar?.startsWith('/')
+        : !mcpImages.avatarDataUrl && card?.agent?.avatar?.startsWith('/')
           ? `${DRIVE_ORIGIN}${card.agent.avatar}`
           : null
     const avatarNeedsAuth = Boolean(bearer && card?.agent?.portrait)
@@ -401,10 +413,10 @@ async function loadTeamData(
           project: roadmapSlug,
           collection: ROADMAP_ACTIVITY,
         }),
-        hasStore
+        shopifySource !== null
           ? callMcp($, 'read_source', {
               team,
-              source: STORE_SOURCE,
+              source: shopifySource,
               read: STORE_READ,
               arguments: { query: STORE_DAYS_QUERY },
             }).catch(err => {
@@ -412,10 +424,10 @@ async function loadTeamData(
               return null
             })
           : null,
-        hasStore
+        shopifySource !== null
           ? tryMcp($, 'read_source', {
               team,
-              source: STORE_SOURCE,
+              source: shopifySource,
               read: STORE_CURRENCY_READ,
               arguments: { query: STORE_CURRENCY_QUERY },
             })
@@ -435,9 +447,10 @@ async function loadTeamData(
     const ready = await patch($, {
       status: 'ready',
       card: card ?? undefined,
-      logoDataUrl: logoImg?.dataUrl,
-      logoAspect: logoImg?.aspect,
-      agentAvatarDataUrl: avatarImg?.dataUrl,
+      mastheadDataUrl: mcpImages.mastheadDataUrl,
+      logoDataUrl: mcpImages.logoDataUrl ?? logoImg?.dataUrl,
+      logoAspect: mcpImages.logoAspect ?? logoImg?.aspect,
+      agentAvatarDataUrl: mcpImages.avatarDataUrl ?? avatarImg?.dataUrl,
       sources,
       sales,
       salesError: sales === undefined ? salesError : undefined,

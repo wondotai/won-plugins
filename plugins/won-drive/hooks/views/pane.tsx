@@ -5,12 +5,14 @@ import type { Elements, RenderElement } from 'claude-code'
 
 import type { DriveGoalStanding, DriveView, Project, TeamGoal } from '../../types'
 import {
+  accentBarSvg,
   avatarSvg,
   compact,
   driveGoalStanding,
   formatDateRange,
   goalPrompt,
   logoSvg,
+  mastheadSvg,
   money,
   monogramSvg,
   monthDay,
@@ -226,65 +228,77 @@ export function paneView(
 
   return (
     <Box flexDirection="column" gap="md" paddingX="sm" paddingY="xs">
-      {/* Clean Full-Width Team Header: real logo + name + clickable domain | Agent avatar + name + refresh */}
-      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-        <Box flexDirection="row" alignItems="center" gap="sm">
-          {Svg && v.logoDataUrl ? (
-            <Svg
-              source={logoSvg(v.logoDataUrl, logoWidth, logoHeight)}
-              alt={v.card?.logo?.alt ?? v.team ?? 'Team logo'}
-              width={logoWidth}
-              height={logoHeight}
-            />
-          ) : Svg && v.team ? (
-            <Svg
-              source={monogramSvg(v.team, accent ?? '#18181b', 26)}
-              alt={v.team}
-              width={26}
-              height={26}
-            />
-          ) : null}
+      {/* Sleek Team Header Card: full-bleed cover photo (or accent bar) + real logo + clickable domain | Agent avatar + name */}
+      <Box flexDirection="column" gap="sm">
+        {Svg && v.mastheadDataUrl ? (
+          <Svg
+            source={mastheadSvg(v.mastheadDataUrl, sparkWidth, 76)}
+            alt={v.card?.masthead?.alt ?? `${v.team ?? 'Team'} cover`}
+            height={76}
+          />
+        ) : Svg && accent ? (
+          <Svg source={accentBarSvg(accent, sparkWidth)} alt="" height={4} />
+        ) : null}
 
-          <Box flexDirection="column" gap={0}>
-            {(!v.logoDataUrl || !isWordmark) && (
-              <Text size="body" weight="semibold">
-                {v.team ?? 'Won Drive'}
-              </Text>
-            )}
-            {v.card?.website && host && <Link href={v.card.website} label={host} />}
-          </Box>
-        </Box>
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+          <Box flexDirection="row" alignItems="center" gap="sm">
+            {Svg && v.logoDataUrl ? (
+              <Svg
+                source={logoSvg(v.logoDataUrl, logoWidth, logoHeight)}
+                alt={v.card?.logo?.alt ?? v.team ?? 'Team logo'}
+                width={logoWidth}
+                height={logoHeight}
+              />
+            ) : Svg && v.team ? (
+              <Svg
+                source={monogramSvg(v.team, accent ?? '#18181b', 26)}
+                alt={v.team}
+                width={26}
+                height={26}
+              />
+            ) : null}
 
-        <Box flexDirection="row" alignItems="center" gap="sm">
-          {v.card?.agent && (
-            <Box flexDirection="row" alignItems="center" gap="xs">
-              {Svg && v.agentAvatarDataUrl ? (
-                <Svg
-                  source={avatarSvg(v.agentAvatarDataUrl, 26)}
-                  alt={v.card.agent.name}
-                  width={26}
-                  height={26}
-                />
-              ) : v.card.agent.avatar && !v.card.agent.avatar.startsWith('/') ? (
-                <Text size="body">{v.card.agent.avatar}</Text>
-              ) : null}
-              <Text size="caption" dimColor>
-                {v.card.agent.name}
-              </Text>
+            <Box flexDirection="column" gap={0}>
+              {(!v.logoDataUrl || !isWordmark) && (
+                <Text size="body" weight="semibold">
+                  {v.team ?? 'Won Drive'}
+                </Text>
+              )}
+              {v.card?.website && host && <Link href={v.card.website} label={host} />}
             </Box>
-          )}
-          {v.teams.length > 1 && v.team && (
-            <Button key="lock" plain dimColor onPress={actions.onToggleLock}>
+          </Box>
+
+          <Box flexDirection="row" alignItems="center" gap="sm">
+            {v.card?.agent && (
+              <Box flexDirection="row" alignItems="center" gap="xs">
+                {Svg && v.agentAvatarDataUrl ? (
+                  <Svg
+                    source={avatarSvg(v.agentAvatarDataUrl, 26)}
+                    alt={v.card.agent.name}
+                    width={26}
+                    height={26}
+                  />
+                ) : v.card.agent.avatar && !v.card.agent.avatar.startsWith('/') ? (
+                  <Text size="body">{v.card.agent.avatar}</Text>
+                ) : null}
+                <Text size="caption" dimColor>
+                  {v.card.agent.name}
+                </Text>
+              </Box>
+            )}
+            {v.teams.length > 1 && v.team && (
+              <Button key="lock" plain dimColor onPress={actions.onToggleLock}>
+                <Text size="caption" dimColor>
+                  {v.locked ? '🔒' : '🔓'}
+                </Text>
+              </Button>
+            )}
+            <Button key="refresh" plain dimColor onPress={actions.onRefresh}>
               <Text size="caption" dimColor>
-                {v.locked ? '🔒' : '🔓'}
+                {v.status === 'idle' ? 'Load' : '↻'}
               </Text>
             </Button>
-          )}
-          <Button key="refresh" plain dimColor onPress={actions.onRefresh}>
-            <Text size="caption" dimColor>
-              {v.status === 'idle' ? 'Load' : '↻'}
-            </Text>
-          </Button>
+          </Box>
         </Box>
       </Box>
 

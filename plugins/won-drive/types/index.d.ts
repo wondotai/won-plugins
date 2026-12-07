@@ -29,11 +29,17 @@ export type TeamLogo = {
   monochrome: boolean
 }
 
+export type TeamMasthead = {
+  alt: string | null
+  image: string
+}
+
 export type TeamCard = {
   name: string
   website: string | null
   accent: TeamAccent | null
   logo: TeamLogo | null
+  masthead: TeamMasthead | null
   agent: TeamAgent | null
   sources: string[]
   work: TeamWork | null
@@ -100,9 +106,11 @@ export type DriveView = {
   showAllSources?: boolean
   /** Whether the Projects list is expanded in the pane. */
   showProjects?: boolean
-  /** Team card metadata (from /api/connected-apps/teams/card when local Drive token exists). */
+  /** Team card metadata (from MCP read_team_card or REST teams/card). */
   card?: TeamCard
-  /** Team logo data URL (inline PNG/WebP/JPEG fetched from Drive). */
+  /** Team cover photo (masthead) data URL. */
+  mastheadDataUrl?: string
+  /** Team logo data URL (inline PNG/WebP/JPEG). */
   logoDataUrl?: string
   /** Natural width / height ratio of the team logo (distinguishes square marks from wide wordmarks). */
   logoAspect?: number
