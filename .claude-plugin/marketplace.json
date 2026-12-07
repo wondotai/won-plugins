@@ -1,5 +1,5 @@
 {
-  "name": "won-mods",
+  "name": "won-plugins",
   "description": "Official Won Drive plugins and mods for Claude Code.",
   "owner": {
     "name": "Won",
@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "won-drive",
-      "version": "0.8.2",
+      "version": "0.8.3",
       "description": "Won Drive team panel, whole-Project building & editing (save_project, draft_project), repository auto-linking, fail-closed team lock, Shopify MTD sparkline, Roadmap goals & decisions, and optional staff usage reporting.",
       "author": {
         "name": "Won",
