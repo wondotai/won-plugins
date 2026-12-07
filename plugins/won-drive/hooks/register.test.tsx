@@ -498,6 +498,7 @@ test('fail-closed team lock refuses cross-team calls and fills omitted team', as
     text(e.tool === 'list_teams' ? { teams: ['Acme', 'Globex'] } : { projects: [], records: [] }),
   )
   on('store.get', () => ({ value: 'Acme' }))
+  on('store.set', () => ({ value: undefined }))
   on('tool.call', (_, e) => {
     reached.push(e)
     return { result: {} }
@@ -525,8 +526,13 @@ test('fail-closed team lock refuses cross-team calls and fills omitted team', as
   // Non-Drive tools pass untouched.
   expect((await $.tool.call({ tool: 'mcp__other__read_project', team: 'Globex' })).deny).toBeUndefined()
 
-  await ui.press({ key: 'lock' })
+  // Switching teams updates the active lock scope cleanly (no lock icon clutter in the UI).
+  expect(await ui.find({ key: 'lock' })).toBeUndefined()
+  await ui.select({ key: 'team-select', value: 'Globex' })
   expect((await drive('read_project', { team: 'Globex', project: 'plan' })).deny).toBeUndefined()
+  expect((await drive('read_project', { team: 'Acme', project: 'plan' })).deny).toMatch(
+    /locked to the team "Globex"/,
+  )
   await ui.unmount()
 })
 

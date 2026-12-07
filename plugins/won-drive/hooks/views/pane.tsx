@@ -32,7 +32,6 @@ export type PaneKit = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button' | 'Se
 export type PaneActions = {
   onRefresh: () => void | Promise<void>
   onSelectTeam: (team: string) => void | Promise<void>
-  onToggleLock: () => void | Promise<void>
   onToggleGoal: (goalId: string) => void | Promise<void>
   onToggleAllDecisions: () => void | Promise<void>
   onToggleAllSources: () => void | Promise<void>
@@ -229,8 +228,26 @@ export function paneView(
 
   return (
     <Box flexDirection="column" gap="md" paddingX="sm" paddingY="xs">
-      {/* Sleek Team Header Card: full-bleed cover photo (or accent bar) + real logo + clickable domain | Agent avatar + name */}
+      {/* Top toolbar (multi-team switcher on left, refresh on right) + cover photo + brand header */}
       <Box flexDirection="column" gap="sm">
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+          <Box flexDirection="row" alignItems="center">
+            {v.teams.length > 1 && (
+              <Select
+                key="team-select"
+                options={v.teams.map(name => ({ label: name, value: name }))}
+                value={v.team}
+                onSelect={actions.onSelectTeam}
+              />
+            )}
+          </Box>
+          <Button key="refresh" plain dimColor onPress={actions.onRefresh}>
+            <Text size="caption" dimColor>
+              {v.status === 'idle' ? 'Load' : '↻'}
+            </Text>
+          </Button>
+        </Box>
+
         {Svg && v.mastheadDataUrl ? (
           <Svg
             source={mastheadSvg(v.mastheadDataUrl, sparkWidth, 76)}
@@ -269,48 +286,24 @@ export function paneView(
             </Box>
           </Box>
 
-          <Box flexDirection="row" alignItems="center" gap="sm">
-            {v.card?.agent && (
-              <Box flexDirection="row" alignItems="center" gap="xs">
-                {Svg && v.agentAvatarDataUrl ? (
-                  <Svg
-                    source={avatarSvg(v.agentAvatarDataUrl, 26)}
-                    alt={v.card.agent.name}
-                    width={26}
-                    height={26}
-                  />
-                ) : v.card.agent.avatar && !v.card.agent.avatar.startsWith('/') ? (
-                  <Text size="body">{v.card.agent.avatar}</Text>
-                ) : null}
-                <Text size="caption" dimColor>
-                  {v.card.agent.name}
-                </Text>
-              </Box>
-            )}
-            {v.teams.length > 1 && v.team && (
-              <Button key="lock" plain dimColor onPress={actions.onToggleLock}>
-                <Text size="caption" dimColor>
-                  {v.locked ? '🔒' : '🔓'}
-                </Text>
-              </Button>
-            )}
-            <Button key="refresh" plain dimColor onPress={actions.onRefresh}>
+          {v.card?.agent && (
+            <Box flexDirection="row" alignItems="center" gap="xs">
+              {Svg && v.agentAvatarDataUrl ? (
+                <Svg
+                  source={avatarSvg(v.agentAvatarDataUrl, 26)}
+                  alt={v.card.agent.name}
+                  width={26}
+                  height={26}
+                />
+              ) : v.card.agent.avatar && !v.card.agent.avatar.startsWith('/') ? (
+                <Text size="body">{v.card.agent.avatar}</Text>
+              ) : null}
               <Text size="caption" dimColor>
-                {v.status === 'idle' ? 'Load' : '↻'}
+                {v.card.agent.name}
               </Text>
-            </Button>
-          </Box>
+            </Box>
+          )}
         </Box>
-
-        {/* Team switcher only appears for multi-team accounts; single-team clients never see a dropdown */}
-        {v.teams.length > 1 && (
-          <Select
-            key="team-select"
-            options={v.teams.map(name => ({ label: name, value: name }))}
-            value={v.team}
-            onSelect={actions.onSelectTeam}
-          />
-        )}
       </Box>
 
       {v.status === 'loading' && (

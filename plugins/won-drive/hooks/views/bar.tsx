@@ -12,12 +12,7 @@ export type BarKit = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button'>
  * Quiet one-line AbovePrompt summary shown when a Drive team is active
  * and the docked pane is currently closed.
  */
-export function barView(
-  kit: BarKit,
-  v: DriveView,
-  onOpen: () => void,
-  onToggleLock: () => void,
-): RenderElement {
+export function barView(kit: BarKit, v: DriveView, onOpen: () => void): RenderElement {
   const { Box, Text, Button } = kit
   const mtd = v.sales ? monthToDate(v.sales.days) : null
   const rangeLabel = v.sales ? formatDateRange(v.sales.days) : null
@@ -45,20 +40,11 @@ export function barView(
           </Text>
         )}
       </Box>
-      <Box flexDirection="row" alignItems="center" gap="sm">
-        {v.teams.length > 1 && (
-          <Button key="bar-lock" plain dimColor onPress={onToggleLock}>
-            <Text size="caption" dimColor>
-              {v.locked ? '🔒' : '🔓'}
-            </Text>
-          </Button>
-        )}
-        <Button key="bar-open" plain onPress={onOpen}>
-          <Text size="caption" weight="medium">
-            Open Drive
-          </Text>
-        </Button>
-      </Box>
+      <Button key="bar-open" plain onPress={onOpen}>
+        <Text size="caption" weight="medium">
+          Open Drive
+        </Text>
+      </Button>
     </Box>
   )
 }
