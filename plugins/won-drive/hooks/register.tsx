@@ -363,7 +363,8 @@ async function loadTeamData(
 
 /**
  * Loads the user's teams, resolves repository auto-linking (ADR 0119), and loads the active team.
- * When `background` is true (session.start), stays silent if the repository does not match any team.
+ * When `background` is true (session.start), auto-opens for single-team accounts and matched
+ * repositories, while staying silent on unlisted personal repositories or ambiguous multi-team sessions.
  */
 async function load(
   $: EngineInterface,
@@ -385,8 +386,14 @@ async function load(
     const matchedTeam =
       repoTeams !== null ? (driveTeamForRepository(repoKey, repoTeams) ?? undefined) : undefined
 
-    // In background auto-detect mode, stay silent on unlisted personal repos (ADR 0119).
-    if (mode.background && !matchedTeam) {
+    // When Drive lists team repositories and this folder is an unlisted git repo, stay silent (ADR 0119).
+    const unlistedRepo =
+      repoKey !== undefined &&
+      repoTeams !== null &&
+      repoTeams.some(entry => entry.repositories.length > 0) &&
+      !matchedTeam
+
+    if (mode.background && unlistedRepo) {
       await patch($, { repoKey, matchedTeam: undefined })
       return
     }
@@ -395,6 +402,12 @@ async function load(
       repoTeams !== null
         ? repoTeams.map(entry => entry.name)
         : (((await callMcp($, 'list_teams')) as { teams?: string[] }).teams ?? [])
+
+    const singleTeam = teams.length === 1
+    if (mode.background && !matchedTeam && !singleTeam) {
+      await patch($, { repoKey, matchedTeam: undefined, teams })
+      return
+    }
 
     const stored = await $.store.get(TEAM_KEY)
     const current = (await read($, view)).team
@@ -412,15 +425,15 @@ async function load(
     })
     showStatus($, nextView, options)
 
-    if (picked) {
-      await loadTeamData($, picked, options, bearer)
-    }
-
-    if (mode.background && matchedTeam && options.panel === 'auto') {
+    if (mode.background && options.panel === 'auto' && picked && (matchedTeam || singleTeam)) {
       const opened = await $.ui.open({ id: PANE, title: TITLE })
       if (opened.isPlaced) {
         await patch($, { paneOpen: true })
       }
+    }
+
+    if (picked) {
+      await loadTeamData($, picked, options, bearer)
     }
   } catch (error) {
     if (!mode.background) {
@@ -523,8 +536,8 @@ export const register: Register = (on, rawOptions) => {
       description: 'Open your Won Drive team panel',
     })
 
-    // Non-blocking background repo auto-link (ADR 0119).
-    if (options.panel !== 'off') {
+    // Non-blocking auto-open on launch (single-team accounts and matched repos).
+    if (options.panel === 'auto') {
       void load($, options, { background: true })
     }
     return next(e)

@@ -526,3 +526,37 @@ test('fail-closed team lock refuses cross-team calls and fills omitted team', as
   expect((await drive('read_project', { team: 'Globex', project: 'plan' })).deny).toBeUndefined()
   await ui.unmount()
 })
+
+test('single-team MCP user auto-opens the Won Drive panel on session.start without /drive', async ($, on) => {
+  let openedPane = false
+  const clock = mock.clock(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.status', () => ({ value: undefined }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.info', () => ({ value: { transcriptPath: '', isHosted: true } }))
+  on('session.repo', () => ({ value: null }))
+  on('tool.list', () => ({ value: [] }))
+  on('mcp.connect', () => ({ value: { isConnected: true, server: 'won-drive' } }))
+  on('mcp.call', (_, e) => {
+    if (e.tool === 'list_teams') return text({ teams: ['Acme'] })
+    if (e.tool === 'list_projects')
+      return text({ projects: [{ project: 'roadmap', title: 'Roadmap', sections: ['records'] }] })
+    if (e.tool === 'list_sources') return text({ sources: [{ name: 'Shopify' }] })
+    return text({ records: [], rows: [] })
+  })
+  on('store.get', () => ({ value: undefined }))
+  on('ui.open', () => {
+    openedPane = true
+    return { value: { isPlaced: true } }
+  })
+
+  await $.session.start(SESSION)
+  await clock.advance(50)
+  await flushMicrotasks()
+
+  expect(openedPane).toBe(true)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Svg' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Roadmap/ })).toBeDefined()
+  await ui.unmount()
+})

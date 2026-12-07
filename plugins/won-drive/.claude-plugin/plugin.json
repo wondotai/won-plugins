@@ -1,6 +1,6 @@
 {
   "name": "won-drive",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Won Drive team panel, whole-Project building & editing (save_project, draft_project), repository auto-linking, fail-closed team lock, Shopify MTD sparkline, Roadmap goals and decisions, and optional staff usage reporting.",
   "author": {
     "name": "Won",
@@ -30,7 +30,7 @@
     "panel": {
       "type": "string",
       "title": "Team panel",
-      "description": "auto opens the Won Drive pane when the current repository matches a team; command opens it only when you run /drive or press Open; off disables the pane and AbovePrompt bar.",
+      "description": "auto opens the Won Drive pane automatically when Claude opens (for single-team accounts or matched repositories); command opens it only when you run /drive; off disables the pane and AbovePrompt bar.",
       "default": "auto",
       "options": [
         "auto",
