@@ -15,6 +15,7 @@ Connects Claude Code (CLI, Claude Desktop Code tab, VS Code, and Mobile) to your
 ## Commands
 
 - `/drive` — Open your Won Drive team panel (optionally pass `/drive <Team Name>` if you belong to multiple teams).
+- `/drive-build [what to build or edit]` — Build a new Drive page or edit an existing one.
 
 ## Setup
 

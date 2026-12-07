@@ -614,16 +614,40 @@ export const register: Register = (on, rawOptions) => {
   )
 
   on('session.start', async ($, e, next) => {
-    await $.command.register({
-      name: 'drive',
-      description: 'Open your Won Drive team panel',
-    })
+    await Promise.all([
+      $.command.register({
+        name: 'drive',
+        description: 'Open your Won Drive team panel',
+      }),
+      $.command.register({
+        name: 'drive-build',
+        description: 'Build or edit a page in Won Drive',
+        argumentHint: '[what to build or edit]',
+      }),
+    ])
 
     // Non-blocking auto-open on launch (single-team accounts and matched repos).
     if (options.panel === 'auto') {
       void load($, options, { background: true })
     }
     return next(e)
+  })
+
+  on('command.run', { command: 'drive-build' }, async ($, e) => {
+    const { team } = await read($, view)
+    const request = (e.args ?? '').trim()
+    const scope = team ? ` for the Won Drive team "${team}"` : ' in Won Drive'
+    const prompt = request
+      ? `Use the won-drive:drive-build skill to build or edit a Drive page${scope}: ${request}`
+      : `Use the won-drive:drive-build skill to help me build or edit a Drive page${scope}. First inspect our existing Projects and sources, then ask what page or edit I'd like to create.`
+    // Submit after command.run returns so prompt.submit never waits on the command's own turn.
+    void $.clock.after(0, () => {
+      void $.prompt.submit({ text: prompt, asUser: true })
+    })
+    return {
+      text: request ? `Building in Drive: ${request}` : 'Ready to build in Drive.',
+      isTextDisplayOnly: true,
+    }
   })
 
   on('command.run', { command: 'drive' }, async ($, e) => {

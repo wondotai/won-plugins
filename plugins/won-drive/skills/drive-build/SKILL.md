@@ -1,6 +1,7 @@
 ---
 name: drive-build
 description: Build or edit any page in the person's Won Drive team with save_project, read_project_source, project_format, or draft_project — including dashboards, multi-tab reports, trackers, content calendars, and campaign builders. Use when the person asks to create, update, or redesign a Project, page, dashboard, board, or tracker in Drive.
+user-invocable: false
 ---
 
 # Build or Edit a Drive Page

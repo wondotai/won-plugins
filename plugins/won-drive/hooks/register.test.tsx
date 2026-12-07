@@ -563,3 +563,24 @@ test('single-team MCP user auto-opens the Won Drive panel on session.start witho
   expect(await ui.find({ type: 'Text', text: /Roadmap/ })).toBeDefined()
   await ui.unmount()
 })
+
+test('/drive-build command submits a Drive page-building prompt', async ($, on) => {
+  const submitted: string[] = []
+  const clock = mock.clock(on)
+  on('prompt.submit', (_, e) => {
+    submitted.push(e.text)
+    return { text: e.text }
+  })
+  const result = await $.command.run({
+    command: 'drive-build',
+    args: 'Klaviyo campaign calendar',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: true, columns: 120 },
+  })
+  await clock.advance(10)
+  await flushMicrotasks()
+  expect(result.text).toBe('Building in Drive: Klaviyo campaign calendar')
+  expect(submitted.length).toBe(1)
+  expect(submitted[0]).toContain('won-drive:drive-build')
+  expect(submitted[0]).toContain('Klaviyo campaign calendar')
+})
