@@ -9,8 +9,7 @@ First-party plugins and mods for [Won Drive](https://drive.won.ai) across agent 
 ## Install in Claude Code
 
 ```bash
-claude plugin marketplace add wondotai/won-plugins
-claude plugin install won-drive@won-plugins
+claude plugin install won-drive --marketplace wondotai/won-plugins
 ```
 
 ## Local Development

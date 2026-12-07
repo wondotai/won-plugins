@@ -21,7 +21,6 @@ Connects Claude Code (CLI, Claude Desktop Code tab, VS Code, and Mobile) to your
 
 1. Install the plugin from the `won-plugins` marketplace:
    ```bash
-   claude plugin marketplace add wondotai/won-plugins
-   claude plugin install won-drive@won-plugins
+   claude plugin install won-drive --marketplace wondotai/won-plugins
    ```
 2. Sign in when Claude prompts for the Won Drive MCP OAuth connection, then run `/drive` (or open a repository listed under your team in Won Drive).
