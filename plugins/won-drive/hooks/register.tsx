@@ -52,10 +52,14 @@ const TEAM_KEY = 'team'
 // so we never duplicate MCP tool schemas in context.
 const SERVERS = ['claude.ai Won Drive', 'Won Drive', 'won-drive']
 
-// Tools that accept an optional `team` argument (single-team bound tools like `draft_project`,
-// `project_format`, `read_project_source`, `save_project`, and `append_project_record` do not
-// declare `team` in their schema and are bound to one team on the server).
+// Tools that accept an optional `team` argument: every read, and the tools that save a page, which
+// name their team as a read does. `append_project_record` declares none: Drive answers it only on a
+// connection signed in for one team.
 const TEAM_TOOLS = new Set([
+  'draft_project',
+  'project_format',
+  'read_project_source',
+  'save_project',
   'read_team_card',
   'list_projects',
   'read_project',
@@ -108,6 +112,17 @@ function patch($: EngineInterface, fields: Partial<DriveView>): Promise<DriveVie
   return update($, view, v => ({ ...v, ...fields }))
 }
 
+/** What a person does when the Drive connection waits on their sign-in; shown in the pane, the bar and by /drive-build. */
+export const SIGN_IN =
+  'Sign in to Won Drive to use it here: under Connectors choose won-drive and sign in, or run /mcp in a terminal. Then press ↻.'
+
+/** No Drive connection answers until the person signs in. */
+class SignInNeeded extends Error {
+  constructor() {
+    super(SIGN_IN)
+  }
+}
+
 function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -139,11 +154,14 @@ async function findServer($: EngineInterface): Promise<string> {
   }
 
   let refusal = ''
+  let signedOut = false
   for (const server of SERVERS) {
     const answer = await $.mcp.connect(server)
     if (answer.isConnected) return answer.server
+    if (answer.reason === 'auth') signedOut = true
     if (answer.reason !== 'unlisted') refusal ||= answer.message
   }
+  if (signedOut) throw new SignInNeeded()
   throw new Error(
     refusal ||
       'Won Drive is not connected in this session. Connect Won Drive in /mcp, then press Refresh.',
@@ -539,6 +557,15 @@ async function load(
       await loadTeamData($, picked, options, bearer)
     }
   } catch (error) {
+    // A connection that waits on sign-in is said at once, even on launch: nothing else here works until then.
+    if (error instanceof SignInNeeded) {
+      await patch($, { status: 'error', error: SIGN_IN })
+      if (mode.background && options.panel === 'auto') {
+        const opened = await $.ui.open({ id: PANE, title: TITLE })
+        if (opened.isPlaced) await patch($, { paneOpen: true })
+      }
+      return
+    }
     if (!mode.background) {
       await patch($, { status: 'error', error: reason(error) })
     }
@@ -610,7 +637,7 @@ export const register: Register = (on, rawOptions) => {
     const [, server, tool] = name
     if (server !== toolSpelling(v.server)) return next(e)
 
-    const refusal = `This session is locked to the team "${v.team}". Unlock it in the Won Drive pane to read another team.`
+    const refusal = `This session is locked to the team "${v.team}". Pick another team in the Won Drive pane to work there.`
     if (tool === 'list_teams') return { deny: refusal }
     if (!tool || !TEAM_TOOLS.has(tool)) return next(e)
     const asked = (e as { team?: unknown }).team
@@ -643,7 +670,10 @@ export const register: Register = (on, rawOptions) => {
   })
 
   on('command.run', { command: 'drive-build' }, async ($, e) => {
-    const { team } = await read($, view)
+    const { team, server } = await read($, view)
+    // Nothing is built while the connection waits on sign-in: say so before Claude plans a page it cannot save.
+    const signedOut = server ? false : await findServer($).then(() => false, error => error instanceof SignInNeeded)
+    if (signedOut) return { text: SIGN_IN, isTextDisplayOnly: true }
     const request = (e.args ?? '').trim()
     const scope = team ? ` for the Won Drive team "${team}"` : ' in Won Drive'
     const prompt = request

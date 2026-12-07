@@ -1,6 +1,6 @@
 {
   "name": "won-drive",
-  "version": "0.8.3",
+  "version": "0.9.0",
   "description": "Won Drive team panel, whole-Project building & editing (save_project, draft_project), repository auto-linking, fail-closed team lock, Shopify MTD sparkline, Roadmap goals and decisions, and optional staff usage reporting.",
   "author": {
     "name": "Won",
@@ -24,8 +24,8 @@
     "address": {
       "type": "string",
       "title": "Drive address",
-      "description": "https://drive.won.ai/api/mcp/my-team connects your one team, and lets Claude draft pages there. A person with several teams uses https://drive.won.ai/api/mcp (reads every team) or https://drive.won.ai/api/mcp/team/<Team Name> (one of them).",
-      "default": "https://drive.won.ai/api/mcp/my-team"
+      "description": "https://drive.won.ai/api/mcp connects every team you belong to: Claude reads and builds pages in the team picked in the panel. https://drive.won.ai/api/mcp/team/<Team Name> limits the connection to that one team.",
+      "default": "https://drive.won.ai/api/mcp"
     },
     "panel": {
       "type": "string",

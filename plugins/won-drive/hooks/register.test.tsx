@@ -517,12 +517,19 @@ test('fail-closed team lock refuses cross-team calls and fills omitted team', as
   expect((await drive('read_project', { team: 'Acme', project: 'plan' })).deny).toBeUndefined()
   expect((await drive('list_projects')).deny).toBeUndefined()
   expect(reached.map(e => e.team)).toEqual(['Acme', 'Acme'])
-  // Single-team bound write/format tools do not declare `team` and must not have `team` injected.
-  for (const boundTool of ['draft_project', 'project_format', 'read_project_source', 'save_project']) {
+  // The tools that save a page name their team as a read does: the lock fills it and refuses another.
+  for (const saveTool of ['draft_project', 'project_format', 'read_project_source', 'save_project']) {
     const before = reached.length
-    expect((await drive(boundTool, { title: 'Test' })).deny).toBeUndefined()
-    expect(reached[before]).not.toHaveProperty('team')
+    expect((await drive(saveTool, { title: 'Test' })).deny).toBeUndefined()
+    expect(reached[before]).toMatchObject({ team: 'Acme' })
+    expect((await drive(saveTool, { team: 'Globex', title: 'Test' })).deny).toMatch(
+      /locked to the team "Acme"/,
+    )
   }
+  // A record is added on a connection signed in for one team: the tool declares no `team` and gets none.
+  const beforeRecord = reached.length
+  expect((await drive('append_project_record', { project: 'log' })).deny).toBeUndefined()
+  expect(reached[beforeRecord]).not.toHaveProperty('team')
   // Non-Drive tools pass untouched.
   expect((await $.tool.call({ tool: 'mcp__other__read_project', team: 'Globex' })).deny).toBeUndefined()
 
@@ -568,6 +575,53 @@ test('single-team MCP user auto-opens the Won Drive panel on session.start witho
   expect(await ui.find({ type: 'Svg' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Roadmap/ })).toBeDefined()
   await ui.unmount()
+})
+
+test('a connection that waits on sign-in opens the panel with the step, and /drive-build submits nothing', async ($, on) => {
+  let openedPane = false
+  const submitted: string[] = []
+  const clock = mock.clock(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.status', () => ({ value: undefined }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.info', () => ({ value: { transcriptPath: '', isHosted: true } }))
+  on('session.repo', () => ({ value: null }))
+  on('tool.list', () => ({ value: [] }))
+  on('mcp.connect', (_, e) => ({
+    value:
+      e.server === 'won-drive'
+        ? { isConnected: false, reason: 'auth', message: 'won-drive needs sign-in.' }
+        : { isConnected: false, reason: 'unlisted', message: `${e.server} is not listed.` },
+  }))
+  on('store.get', () => ({ value: undefined }))
+  on('ui.open', () => {
+    openedPane = true
+    return { value: { isPlaced: true } }
+  })
+  on('prompt.submit', (_, e) => {
+    submitted.push(e.text)
+    return { text: e.text }
+  })
+
+  await $.session.start(SESSION)
+  await clock.advance(50)
+  await flushMicrotasks()
+
+  expect(openedPane).toBe(true)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /Sign in to Won Drive/ })).toBeDefined()
+  await ui.unmount()
+
+  const result = await $.command.run({
+    command: 'drive-build',
+    args: 'Klaviyo campaign calendar',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: true, columns: 120 },
+  })
+  await clock.advance(10)
+  await flushMicrotasks()
+  expect(result.text).toMatch(/^Sign in to Won Drive/)
+  expect(submitted).toEqual([])
 })
 
 test('/drive-build command submits a Drive page-building prompt', async ($, on) => {
