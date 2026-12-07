@@ -5,14 +5,17 @@ import type { Elements, RenderElement } from 'claude-code'
 
 import type { DriveGoalStanding, DriveView, Project, TeamGoal } from '../../types'
 import {
+  avatarSvg,
   compact,
   driveGoalStanding,
+  formatDateRange,
   goalPrompt,
+  logoSvg,
   money,
+  monogramSvg,
   monthDay,
   monthToDate,
   sparklineSvg,
-  teamHeroSvg,
   textSparkline,
   whole,
 } from '../logic/panel'
@@ -20,10 +23,7 @@ import {
 const SHOWN_DECISIONS = 3
 const SHOWN_SOURCES = 6
 
-export type PaneKit = Pick<
-  Elements['terminal'],
-  'Box' | 'Text' | 'Button' | 'Input' | 'Link'
-> & {
+export type PaneKit = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button' | 'Link'> & {
   Svg?: Elements['desktop']['Svg']
 }
 
@@ -36,8 +36,6 @@ export type PaneActions = {
   onToggleProjects: () => void | Promise<void>
   onAddToThread: (text: string) => void | Promise<void>
   onOpenProject: (project: Project) => void | Promise<void>
-  onAsk: (request: string) => void | Promise<void>
-  onCopyLink: (surface: string) => void | Promise<void>
 }
 
 const STANDING_GLYPH: Record<DriveGoalStanding, string> = {
@@ -68,6 +66,7 @@ function displayHost(url: string | null | undefined): string | null {
 export function widgetView(kit: PaneKit, v: DriveView, actions: PaneActions): RenderElement {
   const { Box, Text, Button } = kit
   const mtd = v.sales ? monthToDate(v.sales.days) : null
+  const rangeLabel = v.sales ? formatDateRange(v.sales.days) : null
   const accent = v.card?.accent?.light ?? v.card?.accent?.night
 
   return (
@@ -96,7 +95,7 @@ export function widgetView(kit: PaneKit, v: DriveView, actions: PaneActions): Re
             {money(mtd.netSales, v.sales?.currency ?? null)}
           </Text>
           <Text size="caption" dimColor tabular>
-            {`${whole(mtd.orders)} orders · MTD`}
+            {`${whole(mtd.orders)} orders${rangeLabel ? ` · ${rangeLabel}` : ''}`}
           </Text>
         </Box>
       )}
@@ -109,14 +108,14 @@ export function widgetView(kit: PaneKit, v: DriveView, actions: PaneActions): Re
   )
 }
 
-/** Sleek single-team Won Drive panel (`placement === 'dock' | 'inline'`), styled for Desktop + Terminal. */
+/** Sleek Won Drive team context panel (`placement === 'dock' | 'inline'`), styled for Desktop + Terminal. */
 export function paneView(
   kit: PaneKit,
   v: DriveView,
   bodyColumns: number,
   actions: PaneActions,
 ): RenderElement {
-  const { Box, Text, Button, Input, Link, Svg } = kit
+  const { Box, Text, Button, Link, Svg } = kit
   const accent = v.card?.accent?.light ?? v.card?.accent?.night
   const sparkStroke = v.card?.accent?.night ?? v.card?.accent?.light ?? '#6366f1'
   const today = todayUtc()
@@ -127,18 +126,19 @@ export function paneView(
   const folders = [...new Set(v.projects.map(p => p.folder ?? ''))]
 
   const mtd = v.sales ? monthToDate(v.sales.days) : null
+  const salesRange = v.sales ? (formatDateRange(v.sales.days) ?? 'Month to date') : null
   const completeDays = v.sales ? v.sales.days.filter(day => day.day < today) : []
   const sparkSourceDays =
     completeDays.length >= 3 ? completeDays : (v.sales?.days ?? [])
   const sparkValues = sparkSourceDays.map(day => day.netSales)
-  const panelWidth = Math.max(220, Math.min(340, bodyColumns * 7))
+  const sparkWidth = Math.max(240, Math.min(480, bodyColumns * 9))
 
-  const subtitleParts = [
-    v.card?.agent?.name ? `Agent · ${v.card.agent.name}` : null,
-    displayHost(v.card?.website),
-    v.matchedTeam && v.matchedTeam === v.team ? 'Repo linked' : null,
-  ].filter((part): part is string => part !== null)
-  const subtitle = subtitleParts.length > 0 ? subtitleParts.join(' · ') : null
+  const host = displayHost(v.card?.website)
+  const isWordmark = (v.logoAspect ?? 1) >= 1.8
+  const logoHeight = isWordmark ? 22 : 28
+  const logoWidth = isWordmark
+    ? Math.min(160, Math.max(64, Math.round(logoHeight * (v.logoAspect ?? 2.4))))
+    : 28
 
   const renderGoal = (goal: TeamGoal) => {
     const isOpen = v.expandedGoalId === goal.id
@@ -226,42 +226,63 @@ export function paneView(
 
   return (
     <Box flexDirection="column" gap="md" paddingX="sm" paddingY="xs">
-      {/* Sleek Team Hero Header — no selector dropdown, quiet utility actions */}
-      <Box flexDirection="column" gap="xs">
-        {Svg && v.team ? (
-          <Svg
-            source={teamHeroSvg(v.team, subtitle, accent ?? '#18181b', panelWidth)}
-            alt={subtitle ? `${v.team} — ${subtitle}` : v.team}
-            width={panelWidth}
-            height={subtitle ? 58 : 44}
-          />
-        ) : (
+      {/* Clean Full-Width Team Header: real logo + name + clickable domain | Agent avatar + name + refresh */}
+      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+        <Box flexDirection="row" alignItems="center" gap="sm">
+          {Svg && v.logoDataUrl ? (
+            <Svg
+              source={logoSvg(v.logoDataUrl, logoWidth, logoHeight)}
+              alt={v.card?.logo?.alt ?? v.team ?? 'Team logo'}
+              width={logoWidth}
+              height={logoHeight}
+            />
+          ) : Svg && v.team ? (
+            <Svg
+              source={monogramSvg(v.team, accent ?? '#18181b', 26)}
+              alt={v.team}
+              width={26}
+              height={26}
+            />
+          ) : null}
+
           <Box flexDirection="column" gap={0}>
-            <Text size="title" weight="semibold" color={accent}>
-              {v.team ?? 'Won Drive'}
-            </Text>
-            {subtitle && (
-              <Text size="caption" dimColor>
-                {subtitle}
+            {(!v.logoDataUrl || !isWordmark) && (
+              <Text size="body" weight="semibold">
+                {v.team ?? 'Won Drive'}
               </Text>
             )}
+            {v.card?.website && host && <Link href={v.card.website} label={host} />}
           </Box>
-        )}
+        </Box>
 
-        <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-          <Box flexDirection="row" alignItems="center" gap="sm">
-            {v.team && (
-              <Button key="lock" plain dimColor onPress={actions.onToggleLock}>
-                <Text size="caption" dimColor>
-                  {v.locked ? '🔒 Scoped to team' : '🔓 All teams'}
-                </Text>
-              </Button>
-            )}
-            {v.card?.website && <Link href={v.card.website} label="Website" />}
-          </Box>
+        <Box flexDirection="row" alignItems="center" gap="sm">
+          {v.card?.agent && (
+            <Box flexDirection="row" alignItems="center" gap="xs">
+              {Svg && v.agentAvatarDataUrl ? (
+                <Svg
+                  source={avatarSvg(v.agentAvatarDataUrl, 26)}
+                  alt={v.card.agent.name}
+                  width={26}
+                  height={26}
+                />
+              ) : v.card.agent.avatar && !v.card.agent.avatar.startsWith('/') ? (
+                <Text size="body">{v.card.agent.avatar}</Text>
+              ) : null}
+              <Text size="caption" dimColor>
+                {v.card.agent.name}
+              </Text>
+            </Box>
+          )}
+          {v.teams.length > 1 && v.team && (
+            <Button key="lock" plain dimColor onPress={actions.onToggleLock}>
+              <Text size="caption" dimColor>
+                {v.locked ? '🔒' : '🔓'}
+              </Text>
+            </Button>
+          )}
           <Button key="refresh" plain dimColor onPress={actions.onRefresh}>
             <Text size="caption" dimColor>
-              {v.status === 'idle' ? 'Load' : '↻ Refresh'}
+              {v.status === 'idle' ? 'Load' : '↻'}
             </Text>
           </Button>
         </Box>
@@ -280,7 +301,7 @@ export function paneView(
         </Box>
       )}
 
-      {/* Sales Card (Month to date + Area Sparkline) */}
+      {/* Sales Card (Exact Date Range + Full-Width Area Sparkline) */}
       {!v.sales && v.salesError && (
         <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="xs">
           <Text size="caption" weight="semibold" dimColor>
@@ -297,8 +318,8 @@ export function paneView(
             <Text size="caption" weight="semibold" dimColor>
               {v.sales.source.toUpperCase()}
             </Text>
-            <Text size="caption" dimColor>
-              Month to date
+            <Text size="caption" dimColor tabular>
+              {salesRange}
             </Text>
           </Box>
           <Box flexDirection="row" justifyContent="space-between" alignItems="flex-end" gap="sm">
@@ -312,9 +333,8 @@ export function paneView(
           {sparkValues.length >= 2 &&
             (Svg ? (
               <Svg
-                source={sparklineSvg(sparkValues, sparkStroke, panelWidth - 24, 40)}
+                source={sparklineSvg(sparkValues, sparkStroke, sparkWidth, 40)}
                 alt={`${v.sales.source} daily net sales sparkline`}
-                width={panelWidth - 24}
                 height={40}
               />
             ) : (
@@ -471,31 +491,6 @@ export function paneView(
                   ))}
               </Box>
             ))}
-        </Box>
-      )}
-
-      {/* Ask the Agent */}
-      {v.team && (
-        <Box flexDirection="column" gap="xs">
-          <Text size="caption" weight="semibold" dimColor>
-            ASK THE AGENT
-          </Text>
-          <Input
-            key="ask"
-            placeholder="Draft a request for Drive…"
-            submitLabel="Link"
-            onSubmit={actions.onAsk}
-          />
-          {v.link && (
-            <Box flexDirection="row" alignItems="center" gap="sm">
-              <Link href={v.link} label="Open in Drive" />
-              <Button key="copy" plain dimColor onPress={press => actions.onCopyLink(press.surface)}>
-                <Text size="caption" dimColor>
-                  Copy link
-                </Text>
-              </Button>
-            </Box>
-          )}
         </Box>
       )}
     </Box>

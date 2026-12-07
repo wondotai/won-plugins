@@ -71,6 +71,15 @@ export function readTeamCard(answer: unknown): TeamCard | null {
   const accent = isRecord(card.accent)
     ? { light: color(card.accent.light), night: color(card.accent.night) }
     : null
+  const logoImage = isRecord(card.logo) ? imageId(card.logo.image) : null
+  const logo =
+    logoImage !== null && isRecord(card.logo)
+      ? {
+          alt: text(card.logo.alt, 120),
+          image: logoImage,
+          monochrome: card.logo.monochrome === true,
+        }
+      : null
   const agentName = isRecord(card.agent) ? text(card.agent.name, 120) : null
   const work = isRecord(card.work)
     ? {
@@ -87,6 +96,7 @@ export function readTeamCard(answer: unknown): TeamCard | null {
       accent !== null && accent.light !== null && accent.night !== null
         ? { light: accent.light, night: accent.night }
         : null,
+    logo,
     agent:
       agentName === null || !isRecord(card.agent)
         ? null
@@ -263,6 +273,31 @@ export function monthDay(iso: string): string {
   })
 }
 
+/** Formats a sorted list of YYYY-MM-DD days as a concise range like "Dec 1–7" or "Nov 28 – Dec 7". */
+export function formatDateRange(days: readonly { readonly day: string }[]): string | null {
+  const first = days[0]?.day
+  const last = days[days.length - 1]?.day
+  if (!first || !last) return null
+  if (first === last) return monthDay(first)
+  const [fy, fm] = first.split('-')
+  const [ly, lm, ld] = last.split('-')
+  if (fy === ly && fm === lm && ld) {
+    return `${monthDay(first)}–${Number(ld)}`
+  }
+  return `${monthDay(first)} – ${monthDay(last)}`
+}
+
+/** Reads pixel aspect ratio (width / height) from raw PNG bytes, or returns null. */
+export function pngAspectRatio(bytes: Uint8Array): number | null {
+  if (bytes.length < 24) return null
+  // PNG signature: 89 50 4E 47 0D 0A 1A 0A
+  if (bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) return null
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const w = view.getUint32(16, false)
+  const h = view.getUint32(20, false)
+  return w > 0 && h > 0 ? w / h : null
+}
+
 /** SVG polyline points string (1:1 with Won Code's sparklinePoints). */
 export function sparklinePoints(values: readonly number[], width: number, height: number): string {
   if (values.length === 0) return ''
@@ -324,19 +359,24 @@ export function sparklineSvg(
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${safeStroke}" stop-opacity="0.22"/><stop offset="100%" stop-color="${safeStroke}" stop-opacity="0.0"/></linearGradient></defs><path d="${area}" fill="url(#g)"/><polyline points="${line}" fill="none" stroke="${safeStroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>${dot}</svg>`
 }
 
-/** Sleek rounded team header card rendered as crisp vector SVG on Desktop/VS Code/Mobile. */
-export function teamHeroSvg(
-  team: string,
-  subtitle: string | null,
-  accent = '#18181b',
-  width = 300,
-): string {
+/** Renders an inline brand logo data URL inside a crisp SVG container. */
+export function logoSvg(dataUrl: string, width: number, height: number): string {
+  const safeUrl = escapeXml(dataUrl)
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><defs><clipPath id="logo-r"><rect width="${width}" height="${height}" rx="5"/></clipPath></defs><image href="${safeUrl}" width="${width}" height="${height}" preserveAspectRatio="xMidYMid meet" clip-path="url(#logo-r)"/></svg>`
+}
+
+/** Renders a circular Agent portrait data URL inside a crisp SVG container. */
+export function avatarSvg(dataUrl: string, size = 28): string {
+  const r = size / 2
+  const safeUrl = escapeXml(dataUrl)
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}"><defs><clipPath id="av-c"><circle cx="${r}" cy="${r}" r="${r}"/></clipPath></defs><image href="${safeUrl}" width="${size}" height="${size}" preserveAspectRatio="xMidYMid slice" clip-path="url(#av-c)"/><circle cx="${r}" cy="${r}" r="${r - 0.5}" fill="none" stroke="currentColor" stroke-opacity="0.14"/></svg>`
+}
+
+/** Minimal fallback monogram when no brand logo image is available. */
+export function monogramSvg(name: string, accent = '#18181b', size = 26): string {
   const safeAccent = /^#[0-9a-f]{6}$/i.test(accent) ? accent : '#18181b'
-  const height = subtitle ? 58 : 44
-  const initial = escapeXml((team.trim()[0] ?? 'W').toUpperCase())
-  const titleText = escapeXml(team.slice(0, 34))
-  const subText = subtitle ? escapeXml(subtitle.slice(0, 48)) : ''
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${safeAccent}" stop-opacity="0.14"/><stop offset="100%" stop-color="${safeAccent}" stop-opacity="0.04"/></linearGradient></defs><rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="10" fill="url(#bg)" stroke="${safeAccent}" stroke-opacity="0.22"/><rect x="12" y="${subtitle ? 13 : 9}" width="26" height="26" rx="7" fill="${safeAccent}"/><text x="25" y="${subtitle ? 31 : 27}" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="13" font-weight="700" fill="#ffffff">${initial}</text><text x="48" y="${subtitle ? 26 : 27}" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="14" font-weight="600" fill="currentColor">${titleText}</text>${subtitle ? `<text x="48" y="43" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="11" fill="currentColor" fill-opacity="0.6">${subText}</text>` : ''}</svg>`
+  const initial = escapeXml((name.trim()[0] ?? 'W').toUpperCase())
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}"><rect width="${size}" height="${size}" rx="6" fill="${safeAccent}"/><text x="${size / 2}" y="${Math.round(size * 0.67)}" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="${Math.round(size * 0.48)}" font-weight="600" fill="#ffffff">${initial}</text></svg>`
 }
 
 const SPARK_BLOCKS = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'] as const

@@ -1,7 +1,7 @@
 import type { SessionStartInput } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { driveGoalStanding, goalPrompt, sparklinePoints } from './logic/panel'
+import { driveGoalStanding, formatDateRange, goalPrompt, sparklinePoints } from './logic/panel'
 import { driveTeamForRepository, normalizeRemoteUrl } from './logic/repoMatch'
 import { sha256Hex } from './logic/usage'
 
@@ -89,6 +89,9 @@ test('pure logic: remote URL normalization, repo precedence, SHA-256, and goalPr
   expect(driveGoalStanding('Shipped')).toBe('done')
 
   expect(sparklinePoints([10, 20, 30], 100, 24)).toBe('0.0,22.0 50.0,12.0 100.0,2.0')
+  expect(formatDateRange([{ day: '2026-12-01' }, { day: '2026-12-07' }])).toBe('Dec 1–7')
+  expect(formatDateRange([{ day: '2026-11-28' }, { day: '2026-12-07' }])).toBe('Nov 28 – Dec 7')
+  expect(formatDateRange([{ day: '2026-12-01' }])).toBe('Dec 1')
 
   const prompt = goalPrompt(
     'Acme',
@@ -211,9 +214,10 @@ test('full Build 28 panel parity across terminal and desktop surfaces (MCP-only 
     // No team selector dropdown in the pane — single-team client UX.
     expect(await ui.find({ type: 'Select' }), `${surface}: no selector dropdown`).toBeUndefined()
 
-    // Sales MTD: 10000 + 14500 + 12000 + 18500 = $55,000, orders = 635
+    // Sales MTD: 10000 + 14500 + 12000 + 18500 = $55,000, orders = 635, exact date range Nov 1–4
     expect(await ui.find({ type: 'Text', text: /^\$55,000$/ }), `${surface}: net sales`).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^635 orders$/ }), `${surface}: orders`).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^Nov 1–4$/ }), `${surface}: date range`).toBeDefined()
 
     // Desktop gets <Svg> hero + area sparkline; terminal gets Unicode block sparkline.
     if (surface === 'desktop') {
@@ -248,9 +252,8 @@ test('full Build 28 panel parity across terminal and desktop surfaces (MCP-only 
       'In Won Drive, read the Project "Plan" (plan) of the team "Acme". ',
     )
 
-    // Ask the Agent input.
-    await ui.input({ key: 'ask', text: 'Summarize retention' })
-    expect(await ui.find({ key: 'copy' }), `${surface}: copy link button`).toBeDefined()
+    // No Ask the Agent input in the side panel (actions stay in Claude's composer).
+    expect(await ui.find({ type: 'Input' }), `${surface}: no input box`).toBeUndefined()
 
     await ui.unmount()
   }
@@ -288,7 +291,7 @@ test('Desktop widget and AbovePrompt bar render cleanly', async ($, on) => {
   })
   await widget.press({ key: 'refresh' })
   expect(await widget.find({ type: 'Text', text: /^\$25,000$/ })).toBeDefined()
-  expect(await widget.find({ type: 'Text', text: /200 orders · MTD/ })).toBeDefined()
+  expect(await widget.find({ type: 'Text', text: /200 orders · Nov 1/ })).toBeDefined()
   expect(await widget.find({ type: 'Text', text: /1 open goal/ })).toBeDefined()
   await widget.unmount()
 

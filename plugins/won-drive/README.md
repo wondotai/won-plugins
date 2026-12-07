@@ -9,7 +9,7 @@ Connects Claude Code (CLI, Claude Desktop Code tab, VS Code, and Mobile) to your
 - **Page building & editing (`drive-build`):** The `drive-build` skill guides Claude through building new Projects and editing existing published Projects using `project_format`, `read_project_source`, `save_project`, and `draft_project` — supporting live tables, numbers, charts, tabs, side-by-side layouts, record collections/boards/calendars, Markdown, notes, and Google/Loom embeds. Every save lands as a private draft or waiting change that the person publishes in Drive.
 - **Repository-to-team auto-linking:** Matches the current git remote (`$.session.repo()`) against your teams' listed repositories and stays silent on unlisted personal repositories.
 - **Fail-closed team lock:** Locks Claude's Drive MCP tool calls strictly to the active team and denies cross-team calls unless unlocked.
-- **Docked team panel, Desktop widget, and AbovePrompt bar:** Displays team card details, month-to-date Shopify net sales & orders with a sparkline, open Roadmap goals with one-click **Add to thread**, recent decisions, connected sources, Projects, and an **Ask the Agent** request link generator.
+- **Docked team panel, Desktop widget, and AbovePrompt bar:** Displays the team's brand logo, clickable website, Agent avatar & name, month-to-date Shopify net sales & orders (with exact date range and area sparkline), open Roadmap goals with one-click **Add to thread**, recent decisions, connected sources, and Projects.
 - **Optional staff usage reporting:** When a local Won Drive desktop OAuth token is present, reports completed main-loop turn token counts and hashed thread metadata to Drive.
 
 ## Commands

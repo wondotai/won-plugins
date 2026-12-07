@@ -11,6 +11,7 @@ import {
   STORE_DAYS_QUERY,
   STORE_READ,
   STORE_SOURCE,
+  pngAspectRatio,
   readActivity,
   readCurrency,
   readGoals,
@@ -34,7 +35,12 @@ import { paneView, widgetView } from './views/pane'
 const DRIVE_ORIGIN = 'https://drive.won.ai'
 const TEAMS_URL = `${DRIVE_ORIGIN}/api/connected-apps/teams`
 const TEAM_CARD_URL = `${TEAMS_URL}/card`
+const TEAM_IMAGE_URL = `${TEAMS_URL}/image`
 const USAGE_URL = `${DRIVE_ORIGIN}/api/connected-apps/usage`
+
+const MAX_LOGO_B64 = 25_000
+const MAX_AVATAR_B64 = 48_000
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
 
 const PANE = 'won-drive'
 const TITLE = 'Won Drive'
@@ -92,7 +98,7 @@ const EMPTY: DriveView = {
 
 // Bump `shape` whenever DriveView fields change so old persisted state resets cleanly.
 const view = atom({ plugin: 'won-drive', key: 'view' } as const, EMPTY, {
-  shape: 'view-7',
+  shape: 'view-8',
 })
 
 function patch($: EngineInterface, fields: Partial<DriveView>): Promise<DriveView> {
@@ -230,6 +236,72 @@ async function fetchTeamRepositories(
   return entries.length > 0 ? entries : null
 }
 
+function decodeBase64Chunks(chunks: readonly string[]): Uint8Array {
+  const decoded = chunks.map(chunk => {
+    const bin = atob(chunk)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    return bytes
+  })
+  const total = decoded.reduce((sum, arr) => sum + arr.length, 0)
+  const combined = new Uint8Array(total)
+  let offset = 0
+  for (const arr of decoded) {
+    combined.set(arr, offset)
+    offset += arr.length
+  }
+  return combined
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  }
+  return btoa(bin)
+}
+
+/** Fetches a small Drive image as an inline `data:` URL (staying well within the UI tree size cap). */
+async function fetchImageDataUrl(
+  $: EngineInterface,
+  url: string,
+  token: string | null,
+  maxBase64Chars: number,
+): Promise<{ dataUrl: string; aspect?: number } | null> {
+  try {
+    const feed = $.http.stream(
+      url,
+      {
+        method: 'GET',
+        ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
+      },
+      { as: 'bytes' },
+    )
+    const chunks: string[] = []
+    let chars = 0
+    for await (const chunk of feed) {
+      if ('base64' in chunk && typeof chunk.base64 === 'string') {
+        chars += chunk.base64.length
+        if (chars > maxBase64Chars) {
+          return null
+        }
+        chunks.push(chunk.base64)
+      }
+    }
+    const res = await feed.result
+    if (!res.ok || chunks.length === 0) return null
+    const contentType = (res.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase() ?? ''
+    if (!IMAGE_TYPES.has(contentType)) return null
+    const bytes = decodeBase64Chunks(chunks)
+    const b64 = chunks.length === 1 ? chunks[0]! : encodeBase64(bytes)
+    if (b64.length > maxBase64Chars) return null
+    const aspect = contentType === 'image/png' ? (pngAspectRatio(bytes) ?? undefined) : undefined
+    return { dataUrl: `data:${contentType};base64,${b64}`, aspect }
+  } catch {
+    return null
+  }
+}
+
 async function fetchTeamCard(
   $: EngineInterface,
   team: string,
@@ -264,6 +336,9 @@ async function loadTeamData(
     error: undefined,
     team,
     card: undefined,
+    logoDataUrl: undefined,
+    logoAspect: undefined,
+    agentAvatarDataUrl: undefined,
     sources: [],
     sales: undefined,
     salesError: undefined,
@@ -274,7 +349,6 @@ async function loadTeamData(
     showAllDecisions: false,
     showAllSources: false,
     showProjects: false,
-    link: undefined,
   })
   showStatus($, updated, options)
 
@@ -302,38 +376,55 @@ async function loadTeamData(
         : readSourceNames(sourcesAnswer)
 
     const hasStore = sources.some(source => source.toLowerCase() === STORE_SOURCE)
+    const logoUrl =
+      bearer && card?.logo?.image
+        ? `${TEAM_IMAGE_URL}?team=${encodeURIComponent(team)}&image=${encodeURIComponent(card.logo.image)}`
+        : null
+    const avatarUrl =
+      bearer && card?.agent?.portrait
+        ? `${TEAM_IMAGE_URL}?team=${encodeURIComponent(team)}&image=${encodeURIComponent(card.agent.portrait)}`
+        : card?.agent?.avatar?.startsWith('/')
+          ? `${DRIVE_ORIGIN}${card.agent.avatar}`
+          : null
+    const avatarNeedsAuth = Boolean(bearer && card?.agent?.portrait)
+
     let salesError: string | undefined
-    const [goalsAnswer, activityAnswer, salesAnswer, currencyAnswer] = await Promise.all([
-      tryMcp($, 'read_project_records', {
-        team,
-        project: roadmapSlug,
-        collection: ROADMAP_GOALS,
-      }),
-      tryMcp($, 'read_project_records', {
-        team,
-        project: roadmapSlug,
-        collection: ROADMAP_ACTIVITY,
-      }),
-      hasStore
-        ? callMcp($, 'read_source', {
-            team,
-            source: STORE_SOURCE,
-            read: STORE_READ,
-            arguments: { query: STORE_DAYS_QUERY },
-          }).catch(err => {
-            salesError = reason(err)
-            return null
-          })
-        : null,
-      hasStore
-        ? tryMcp($, 'read_source', {
-            team,
-            source: STORE_SOURCE,
-            read: STORE_CURRENCY_READ,
-            arguments: { query: STORE_CURRENCY_QUERY },
-          })
-        : null,
-    ])
+    const [goalsAnswer, activityAnswer, salesAnswer, currencyAnswer, logoImg, avatarImg] =
+      await Promise.all([
+        tryMcp($, 'read_project_records', {
+          team,
+          project: roadmapSlug,
+          collection: ROADMAP_GOALS,
+        }),
+        tryMcp($, 'read_project_records', {
+          team,
+          project: roadmapSlug,
+          collection: ROADMAP_ACTIVITY,
+        }),
+        hasStore
+          ? callMcp($, 'read_source', {
+              team,
+              source: STORE_SOURCE,
+              read: STORE_READ,
+              arguments: { query: STORE_DAYS_QUERY },
+            }).catch(err => {
+              salesError = reason(err)
+              return null
+            })
+          : null,
+        hasStore
+          ? tryMcp($, 'read_source', {
+              team,
+              source: STORE_SOURCE,
+              read: STORE_CURRENCY_READ,
+              arguments: { query: STORE_CURRENCY_QUERY },
+            })
+          : null,
+        logoUrl ? fetchImageDataUrl($, logoUrl, bearer, MAX_LOGO_B64) : null,
+        avatarUrl
+          ? fetchImageDataUrl($, avatarUrl, avatarNeedsAuth ? bearer : null, MAX_AVATAR_B64)
+          : null,
+      ])
 
     if ((await read($, view)).team !== team) return
 
@@ -344,6 +435,9 @@ async function loadTeamData(
     const ready = await patch($, {
       status: 'ready',
       card: card ?? undefined,
+      logoDataUrl: logoImg?.dataUrl,
+      logoAspect: logoImg?.aspect,
+      agentAvatarDataUrl: avatarImg?.dataUrl,
       sources,
       sales,
       salesError: sales === undefined ? salesError : undefined,
@@ -439,17 +533,6 @@ async function load(
     if (!mode.background) {
       await patch($, { status: 'error', error: reason(error) })
     }
-  }
-}
-
-async function askAgent($: EngineInterface, request: string): Promise<void> {
-  const { team } = await read($, view)
-  if (!team || request.trim() === '') return
-  try {
-    const answer = (await callMcp($, 'request_link', { team, request })) as { link?: string }
-    await patch($, { error: undefined, link: answer.link })
-  } catch (error) {
-    await patch($, { error: reason(error) })
   }
 }
 
@@ -627,7 +710,6 @@ export const register: Register = (on, rawOptions) => {
       Box: table.Box,
       Text: table.Text,
       Button: table.Button,
-      Input: table.Input,
       Link: table.Link,
       // `ui.resolve` fills omitted elements with fragment stubs; only pass Svg on surfaces that draw it.
       ...(e.surface !== 'terminal' && 'Svg' in table ? { Svg: table.Svg } : {}),
@@ -661,13 +743,6 @@ export const register: Register = (on, rawOptions) => {
         await $.prompt.fill({
           text: `In Won Drive, read the Project "${project.title}" (${project.project}) of the team "${v.team}". `,
           mode: 'insert',
-        })
-      },
-      onAsk: (request: string) => askAgent($, request),
-      onCopyLink: async (surface: string) => {
-        await $.ui.copy({
-          text: v.link ?? '',
-          surface: surface as Parameters<EngineInterface['ui']['copy']>[0]['surface'],
         })
       },
     }

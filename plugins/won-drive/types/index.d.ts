@@ -23,10 +23,17 @@ export type TeamWork = {
   partial: boolean
 }
 
+export type TeamLogo = {
+  alt: string | null
+  image: string
+  monochrome: boolean
+}
+
 export type TeamCard = {
   name: string
   website: string | null
   accent: TeamAccent | null
+  logo: TeamLogo | null
   agent: TeamAgent | null
   sources: string[]
   work: TeamWork | null
@@ -95,6 +102,12 @@ export type DriveView = {
   showProjects?: boolean
   /** Team card metadata (from /api/connected-apps/teams/card when local Drive token exists). */
   card?: TeamCard
+  /** Team logo data URL (inline PNG/WebP/JPEG fetched from Drive). */
+  logoDataUrl?: string
+  /** Natural width / height ratio of the team logo (distinguishes square marks from wide wordmarks). */
+  logoAspect?: number
+  /** Agent portrait/avatar data URL (inline JPEG/PNG/WebP fetched from Drive). */
+  agentAvatarDataUrl?: string
   /** Connected source names (from card or MCP list_sources). */
   sources: string[]
   /** Month-to-date Shopify daily sales (same query as Won Code Build 28). */
@@ -107,8 +120,6 @@ export type DriveView = {
   activity: TeamActivity[]
   /** Team Projects (click to insert read prompt). */
   projects: Project[]
-  /** Last generated Ask the Agent portal link. */
-  link?: string
 }
 
 declare module 'claude-code' {
