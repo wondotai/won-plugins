@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PluginOptions, Register } from 'claude-code'
 
-import type { DriveTab, DriveView, Project, TeamCard, TeamChat, TeamRepositoryEntry } from '../types'
+import type { ChatMessage, DriveTab, DriveView, Project, TeamCard, TeamChat, TeamRepositoryEntry } from '../types'
 import {
   ROADMAP_ACTIVITY,
   ROADMAP_GOALS,
@@ -11,7 +11,10 @@ import {
   STORE_DAYS_QUERY,
   STORE_READ,
   STORE_SOURCE,
+  chatAskPrompt,
   findShopifySource,
+  knownChatThreads,
+  mergeChatThreads,
   pngAspectRatio,
   readActivity,
   readChat,
@@ -112,7 +115,7 @@ const EMPTY: DriveView = {
 
 // Bump `shape` whenever DriveView fields change so old persisted state resets cleanly.
 const view = atom({ plugin: 'won-drive', key: 'view' } as const, EMPTY, {
-  shape: 'view-11',
+  shape: 'view-12',
 })
 
 function patch($: EngineInterface, fields: Partial<DriveView>): Promise<DriveView> {
@@ -360,14 +363,25 @@ async function tryMcp(
 }
 
 type ChatRead = { chat?: TeamChat; chatNote?: string }
+type ChatReadOptions = { cursor?: string; knownThreads?: Record<string, string>; expandAt?: string }
 
 /**
  * Reads a team's Team channel. A team with no channel, and a Drive that does not have the tool, read as nothing.
  * Null when the read failed for a passing reason (a busy Slack, a read a moment ago): what is shown stays.
  */
-async function readTeamChat($: EngineInterface, team: string): Promise<ChatRead | null> {
+async function readTeamChat(
+  $: EngineInterface,
+  team: string,
+  options: ChatReadOptions = {},
+): Promise<ChatRead | null> {
   try {
-    const answer = await callMcp($, 'read_team_channel', { team })
+    const args: Record<string, unknown> = {
+      team,
+      ...(options.cursor ? { cursor: options.cursor } : {}),
+      ...(options.knownThreads ? { knownThreads: options.knownThreads } : {}),
+      ...(options.expandAt ? { expandAt: options.expandAt } : {}),
+    }
+    const answer = await callMcp($, 'read_team_channel', args)
     const chat = readChat(answer)
     if (chat !== null) return { chat }
     const state = (answer as { state?: unknown } | null)?.state
@@ -377,13 +391,41 @@ async function readTeamChat($: EngineInterface, team: string): Promise<ChatRead 
   }
 }
 
+/** Scrolls the Won Drive pane to its bottom (newest chat message + composer), ignoring unsupported surfaces. */
+function scrollPaneToEnd($: EngineInterface): void {
+  void $.ui.scroll({ to: 'end', in: PANE }).catch(() => {})
+}
+
 /** Reads the shown team's channel again and draws it, unless the person picked another team meanwhile. */
-async function refreshChat($: EngineInterface, team: string): Promise<void> {
-  const next = await readTeamChat($, team)
+async function refreshChat(
+  $: EngineInterface,
+  team: string,
+  options: { expandAt?: string; scroll?: boolean } = {},
+): Promise<void> {
+  const before = await read($, view)
+  const sameTeam = before.team === team
+  const priorChat = sameTeam ? before.chat : undefined
+  const previousLastAt = priorChat?.messages.at(-1)?.at
+  const next = await readTeamChat($, team, {
+    ...(priorChat?.cursor ? { cursor: priorChat.cursor } : {}),
+    ...(knownChatThreads(priorChat) ? { knownThreads: knownChatThreads(priorChat) } : {}),
+    ...(options.expandAt ? { expandAt: options.expandAt } : {}),
+  })
   if (next === null) return
-  await update($, view, now =>
-    now.team === team ? { ...now, chat: next.chat, chatNote: next.chatNote } : now,
-  )
+  const updated = await update($, view, now => {
+    if (now.team !== team) return now
+    const mergedChat = next.chat ? mergeChatThreads(now.chat, next.chat) : undefined
+    return { ...now, chat: mergedChat, chatNote: next.chatNote }
+  })
+  const nextLastAt = updated.chat?.messages.at(-1)?.at
+  if (
+    updated.team === team &&
+    updated.paneOpen &&
+    shownTab(updated) === 'chat' &&
+    (options.scroll || (nextLastAt !== undefined && nextLastAt !== previousLastAt))
+  ) {
+    scrollPaneToEnd($)
+  }
 }
 
 let chatWatch: { cancel: () => void } | undefined
@@ -417,7 +459,7 @@ async function sendChat($: EngineInterface, typed: string): Promise<void> {
   try {
     await callMcp($, SEND_TOOL, { team, text: body })
     await update($, view, now => ({ ...now, chatSent: (now.chatSent ?? 0) + 1 }))
-    await refreshChat($, team)
+    await refreshChat($, team, { scroll: true })
   } catch (error) {
     await patch($, { chatError: reason(error) })
   } finally {
@@ -911,17 +953,34 @@ export const register: Register = (on, rawOptions) => {
       },
       onSelectTab: async (tab: DriveTab) => {
         const picked = await patch($, { tab })
-        // The channel is read only while it is shown, so what it shows first is read now.
-        if (tab === 'chat' && picked.team && shownTab(picked) === 'chat') await refreshChat($, picked.team)
+        // The channel is read only while it is shown, so what it shows first is read now and scrolled to newest.
+        if (tab === 'chat' && picked.team && shownTab(picked) === 'chat') {
+          scrollPaneToEnd($)
+          await refreshChat($, picked.team, { scroll: true })
+        }
       },
       onToggleAllChat: async () => {
         await update($, view, now => ({ ...now, showAllChat: !now.showAllChat }))
       },
       onToggleThread: async (at: string) => {
-        await update($, view, now => ({
+        const updated = await update($, view, now => ({
           ...now,
           expandedChatAt: now.expandedChatAt === at ? undefined : at,
         }))
+        if (updated.expandedChatAt === at && updated.team) {
+          const target = updated.chat?.messages.find(message => message.at === at)
+          if (target && target.replies > 0 && target.thread.length === 0) {
+            await refreshChat($, updated.team, { expandAt: at })
+          }
+        }
+      },
+      onAskAboutChat: async (message: ChatMessage) => {
+        const current = await read($, view)
+        if (!current.team) return
+        await $.prompt.fill({
+          text: chatAskPrompt(current.team, current.chat?.channel ?? 'Team channel', message),
+          mode: 'insert',
+        })
       },
       onSendChat: (typed: string) => sendChat($, typed),
       onAddToThread: async (text: string) => {

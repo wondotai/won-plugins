@@ -7,6 +7,9 @@ import type { ChatMessage, DriveGoalStanding, DriveTab, DriveView, Project, Team
 import {
   accentBarSvg,
   avatarSvg,
+  chatDayLabel,
+  chatGrouped,
+  chatSameDay,
   chatTime,
   compact,
   driveGoalStanding,
@@ -18,6 +21,7 @@ import {
   monogramSvg,
   monthDay,
   monthToDate,
+  personBadgeSvg,
   sparklineSvg,
   textSparkline,
   whole,
@@ -33,7 +37,7 @@ const TAB_LABELS: Record<DriveTab, string> = {
   projects: 'Projects',
   sources: 'Sources',
 }
-const SHOWN_CHAT = 6
+const SHOWN_CHAT = 18
 
 export type PaneKit = Pick<
   Elements['terminal'],
@@ -52,6 +56,7 @@ export type PaneActions = {
   onOpenProject: (project: Project) => void | Promise<void>
   onToggleAllChat: () => void | Promise<void>
   onToggleThread: (at: string) => void | Promise<void>
+  onAskAboutChat: (message: ChatMessage) => void | Promise<void>
   onSendChat: (typed: string) => void | Promise<void>
 }
 
@@ -152,49 +157,196 @@ export function paneView(
   const shownChat = hiddenChat > 0 ? chatMessages.slice(-SHOWN_CHAT) : chatMessages
   const now = Date.now()
 
-  const renderMessage = (message: ChatMessage, key: string, isReply: boolean): RenderElement => {
+  const renderMessage = (
+    message: ChatMessage,
+    key: string,
+    isReply: boolean,
+    grouped: boolean,
+  ): RenderElement => {
     const isOpen = !isReply && v.expandedChatAt === message.at
     const unshown = message.replies - message.thread.length
-    const replies = `${message.replies} ${message.replies === 1 ? 'reply' : 'replies'}`
+    const repliesLabel = `${message.replies} ${message.replies === 1 ? 'reply' : 'replies'}`
+    const threadMeta = [
+      message.repliers && message.repliers.length > 0 ? message.repliers.join(', ') : '',
+      message.lastReplyAt ? chatTime(message.lastReplyAt, now) : '',
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    const badgeSize = isReply ? 16 : 18
+    const authorColor = message.agent ? (accent ?? 'claude') : undefined
+
     return (
-      <Box key={key} flexDirection="column" gap={0} {...(isReply ? { paddingLeft: 'sm' as const } : {})}>
-        <Box flexDirection="row" alignItems="center" gap="xs">
-          <Text size="caption" weight="semibold">
-            {message.author}
-          </Text>
-          <Text size="caption" dimColor tabular>
-            {chatTime(message.at, now)}
-          </Text>
-        </Box>
-        {message.text !== '' && <Markdown text={message.text} />}
-        {message.files.length > 0 && (
-          <Text size="caption" dimColor>
-            {message.files.join(', ')}
-          </Text>
+      <Box
+        key={key}
+        flexDirection="column"
+        gap={0}
+        {...(message.mentionsSelf && !isReply
+          ? { borderStyle: 'round' as const, borderColor: accent ?? ('claude' as const), paddingX: 'xs' as const }
+          : {})}
+      >
+        {!grouped && (
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="xs">
+            <Box flexDirection="row" alignItems="center" gap="xs">
+              {message.agent ? (
+                Svg ? (
+                  <Svg
+                    source={
+                      v.agentAvatarDataUrl
+                        ? avatarSvg(v.agentAvatarDataUrl, badgeSize)
+                        : monogramSvg(message.author, accent ?? '#18181b', badgeSize)
+                    }
+                    alt={message.author}
+                    width={badgeSize}
+                    height={badgeSize}
+                  />
+                ) : (
+                  <Text size="caption" color={authorColor}>
+                    ◆
+                  </Text>
+                )
+              ) : Svg ? (
+                <Svg
+                  source={personBadgeSvg(message.author, badgeSize)}
+                  alt={message.author}
+                  width={badgeSize}
+                  height={badgeSize}
+                />
+              ) : null}
+              <Text size="caption" weight="semibold" color={authorColor}>
+                {message.author}
+              </Text>
+              {message.agent && (
+                <Text size="caption" dimColor>
+                  Agent
+                </Text>
+              )}
+              <Text size="caption" dimColor tabular>
+                {chatTime(message.at, now)}
+              </Text>
+              {message.edited && (
+                <Text size="caption" dimColor>
+                  (edited)
+                </Text>
+              )}
+              {message.mentionsSelf && (
+                <Text size="caption" weight="semibold" color={accent ?? 'claude'}>
+                  · mentioned you
+                </Text>
+              )}
+            </Box>
+            {!isReply && (
+              <Button
+                key={`chat-ask:${message.at}`}
+                plain
+                dimColor
+                onPress={() => actions.onAskAboutChat(message)}
+              >
+                <Text size="caption" dimColor>
+                  Ask Claude
+                </Text>
+              </Button>
+            )}
+          </Box>
         )}
-        {!isReply && message.thread.length > 0 && (
+
+        <Box flexDirection="column" gap={0} {...(grouped ? { paddingLeft: 'sm' as const } : {})}>
+          {message.text !== '' && <Markdown text={message.text} />}
+          {grouped && (message.edited || !isReply) && (
+            <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="xs">
+              <Text size="caption" dimColor tabular>
+                {`${chatTime(message.at, now)}${message.edited ? ' · (edited)' : ''}`}
+              </Text>
+              {!isReply && (
+                <Button
+                  key={`chat-ask:${message.at}`}
+                  plain
+                  dimColor
+                  onPress={() => actions.onAskAboutChat(message)}
+                >
+                  <Text size="caption" dimColor>
+                    Ask Claude
+                  </Text>
+                </Button>
+              )}
+            </Box>
+          )}
+          {message.links && message.links.length > 0 && (
+            <Box flexDirection="row" flexWrap="wrap" gap="xs">
+              {message.links.map((link, index) => {
+                const linkHost = displayHost(link.href)
+                const label =
+                  linkHost && !link.label.includes(linkHost)
+                    ? `${link.label} (${linkHost})`
+                    : link.label
+                return <Link key={`${key}:link:${index}`} href={link.href} label={label} />
+              })}
+            </Box>
+          )}
+          {message.files.length > 0 && (
+            <Box flexDirection="row" flexWrap="wrap" gap="xs">
+              {message.files.map((file, index) => (
+                <Box
+                  key={`${key}:file:${index}`}
+                  borderStyle="round"
+                  borderDimColor
+                  paddingX="xs"
+                >
+                  <Text size="caption" dimColor>
+                    {`📎 ${file}`}
+                  </Text>
+                </Box>
+              ))}
+            </Box>
+          )}
+        </Box>
+
+        {!isReply && message.replies > 0 && (
           <Button
             key={`chat-thread:${message.at}`}
             plain
             dimColor
             onPress={() => actions.onToggleThread(message.at)}
           >
-            <Text size="caption" dimColor tabular>
-              {replies}
+            <Text size="caption" color={isOpen ? undefined : accent} dimColor={isOpen} tabular>
+              {isOpen
+                ? 'Hide replies'
+                : `↳ ${repliesLabel}${threadMeta ? ` · ${threadMeta}` : ''}`}
             </Text>
           </Button>
         )}
-        {!isReply && message.thread.length === 0 && message.replies > 0 && (
-          <Text size="caption" dimColor tabular>
-            {replies}
-          </Text>
+
+        {isOpen && (
+          <Box
+            flexDirection="column"
+            gap="xs"
+            borderStyle="round"
+            borderDimColor
+            paddingX="sm"
+            paddingY="xs"
+          >
+            {message.thread.length === 0 && message.replies > 0 && (
+              <Text size="caption" dimColor>
+                Loading replies…
+              </Text>
+            )}
+            {message.thread.length > 0 && unshown > 0 && (
+              <Text size="caption" dimColor tabular>
+                {`${unshown} earlier`}
+              </Text>
+            )}
+            {message.thread.map((reply, index) =>
+              renderMessage(
+                reply,
+                `${key}:reply:${index}`,
+                true,
+                chatGrouped(message.thread[index - 1], reply),
+              ),
+            )}
+            {v.chat?.slackUrl && (
+              <Link href={v.chat.slackUrl} label="Reply in Slack ↗" />
+            )}
+          </Box>
         )}
-        {isOpen && unshown > 0 && (
-          <Text size="caption" dimColor tabular>
-            {`${unshown} earlier`}
-          </Text>
-        )}
-        {isOpen && message.thread.map((reply, index) => renderMessage(reply, `${key}:reply:${index}`, true))}
       </Box>
     )
   }
@@ -461,11 +613,21 @@ export function paneView(
 
       {/* Team channel: the team's Slack channel, read live, and a field for the person's own message */}
       {tab === 'chat' && (
-        <Box flexDirection="column" gap="xs">
+        <Box flexDirection="column" gap="sm">
           {v.chat && (
-            <Text size="caption" dimColor wrap="truncate-end">
-              {v.chat.channel}
-            </Text>
+            <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+              <Box flexDirection="row" alignItems="center" gap="xs">
+                <Text size="caption" weight="semibold" dimColor wrap="truncate-end">
+                  {v.chat.channel}
+                </Text>
+                {v.chat.agentWorking && (
+                  <Text size="caption" color={accent ?? 'claude'}>
+                    ● Agent working…
+                  </Text>
+                )}
+              </Box>
+              {v.chat.slackUrl && <Link href={v.chat.slackUrl} label="Open in Slack ↗" />}
+            </Box>
           )}
           {v.chatNote && (
             <Text size="footnote" dimColor>
@@ -486,23 +648,41 @@ export function paneView(
           )}
           {shownChat.length > 0 && (
             <Box flexDirection="column" gap="xs">
-              {shownChat.map((message, index) =>
-                renderMessage(message, `chat:${message.at}:${index}`, false),
-              )}
+              {shownChat.map((message, index) => {
+                const prev = shownChat[index - 1]
+                const showDay = !prev || !chatSameDay(prev.at, message.at)
+                const grouped = !showDay && chatGrouped(prev, message)
+                return (
+                  <Box key={`chat-wrap:${message.at}:${index}`} flexDirection="column" gap="xs">
+                    {showDay && (
+                      <Text size="caption" dimColor>
+                        {chatDayLabel(message.at, now)}
+                      </Text>
+                    )}
+                    {renderMessage(message, `chat:${message.at}:${index}`, false, grouped)}
+                  </Box>
+                )
+              })}
             </Box>
           )}
           {v.chat?.sends && v.chat.writes && (
             <Input
               key={`chat-input:${v.chatSent ?? 0}`}
-              placeholder="Message"
-              submitLabel="send"
+              placeholder={`Message ${v.chat.channel}`}
+              submitLabel="Send"
+              rows={2}
               onSubmit={actions.onSendChat}
             />
           )}
           {v.chat?.sends && !v.chat.writes && (
-            <Text size="footnote" dimColor>
-              {facts.connectSlack}
-            </Text>
+            <Box flexDirection="column" gap="xs">
+              <Text size="footnote" dimColor>
+                {facts.connectSlack}
+              </Text>
+              {v.chat.connectUrl && (
+                <Link href={v.chat.connectUrl} label="Connect Slack in Drive ↗" />
+              )}
+            </Box>
           )}
           {v.chatSending && (
             <Text size="caption" dimColor>

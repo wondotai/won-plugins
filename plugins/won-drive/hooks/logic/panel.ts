@@ -1,4 +1,5 @@
 import type {
+  ChatLink,
   DriveTab,
   DriveView,
   ChatMessage,
@@ -257,8 +258,10 @@ export function readActivity(answer: unknown): TeamActivity[] {
 }
 
 const MAX_CHAT = 30
-const MAX_CHAT_REPLIES = 5
+const MAX_CHAT_REPLIES = 10
 const MAX_CHAT_TEXT = 2_000
+const MAX_CHAT_LINKS = 5
+const SAFE_SLACK_URL = /^https:\/\/slack\.com\/app_redirect\?channel=[CG][A-Z0-9]{1,63}$/
 
 /** A long message ends at the end of a line, so a table is never cut inside a row. */
 function cutChat(body: string): string {
@@ -266,6 +269,30 @@ function cutChat(body: string): string {
   const head = body.slice(0, MAX_CHAT_TEXT)
   const line = head.lastIndexOf('\n')
   return line > MAX_CHAT_TEXT / 2 ? `${head.slice(0, line).trimEnd()}\n\n…` : `${head}…`
+}
+
+function safeHttpsUrl(value: unknown, max = 1_000): string | undefined {
+  const raw = text(value, max)
+  if (raw === null) return undefined
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === 'https:' ? parsed.toString() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function chatLinks(value: unknown): ChatLink[] {
+  if (!Array.isArray(value)) return []
+  const out: ChatLink[] = []
+  for (const item of value) {
+    if (out.length >= MAX_CHAT_LINKS || !isRecord(item)) continue
+    const href = safeHttpsUrl(item.href)
+    if (!href) continue
+    const label = text(item.label, 120) ?? href
+    out.push({ label, href })
+  }
+  return out
 }
 
 function chatMessage(value: unknown, depth: number): ChatMessage[] {
@@ -282,6 +309,14 @@ function chatMessage(value: unknown, depth: number): ChatMessage[] {
     depth === 0 && Array.isArray(value.thread)
       ? value.thread.flatMap(reply => chatMessage(reply, 1)).slice(-MAX_CHAT_REPLIES)
       : []
+  const links = chatLinks(value.links)
+  const repliers =
+    depth === 0 && Array.isArray(value.repliers)
+      ? value.repliers.flatMap(name => text(name, 80) ?? []).slice(0, 4)
+      : []
+  const lastReplyAtRaw = depth === 0 ? text(value.lastReplyAt, 40) : null
+  const lastReplyAt =
+    lastReplyAtRaw !== null && !Number.isNaN(Date.parse(lastReplyAtRaw)) ? lastReplyAtRaw : undefined
   return [
     {
       at,
@@ -289,8 +324,14 @@ function chatMessage(value: unknown, depth: number): ChatMessage[] {
       agent: value.agent === true,
       text: cutChat(body),
       files,
+      ...(value.edited === true ? { edited: true } : {}),
+      ...(value.mentionsSelf === true ? { mentionsSelf: true } : {}),
+      ...(links.length > 0 ? { links } : {}),
       replies: Math.max(count(value.replies) ?? 0, thread.length),
+      ...(repliers.length > 0 ? { repliers } : {}),
+      ...(lastReplyAt !== undefined ? { lastReplyAt } : {}),
       thread,
+      ...(value.threadUnchanged === true ? { threadUnchanged: true } : {}),
     },
   ]
 }
@@ -323,12 +364,84 @@ export function shownTab(v: DriveView): DriveTab | undefined {
 /** A team's Team channel from Drive's `read_team_channel`: null when the answer is not an open channel. */
 export function readChat(answer: unknown): TeamChat | null {
   if (!isRecord(answer) || answer.state !== 'open' || !Array.isArray(answer.messages)) return null
+  const slackUrlRaw = text(answer.slackUrl, 200)
+  const slackUrl = slackUrlRaw !== null && SAFE_SLACK_URL.test(slackUrlRaw) ? slackUrlRaw : undefined
+  const connectUrl = safeHttpsUrl(answer.connectUrl, 500)
+  const cursor = text(answer.cursor, 140) ?? undefined
   return {
     channel: text(answer.channel, 80) ?? 'Team channel',
     writes: answer.writes === true,
     sends: answer.sends === true,
+    ...(slackUrl !== undefined ? { slackUrl } : {}),
+    ...(connectUrl !== undefined ? { connectUrl } : {}),
+    ...(answer.agentWorking === true ? { agentWorking: true } : {}),
+    ...(cursor !== undefined ? { cursor } : {}),
     messages: answer.messages.flatMap(message => chatMessage(message, 0)).slice(-MAX_CHAT),
   }
+}
+
+/** Builds a compact `messageAt -> lastReplyAt` map of already-loaded threads for delta polling. */
+export function knownChatThreads(chat: TeamChat | undefined): Record<string, string> | undefined {
+  if (!chat) return undefined
+  const entries: [string, string][] = []
+  for (const message of chat.messages) {
+    if (message.thread.length > 0 && message.lastReplyAt) {
+      entries.push([message.at, message.lastReplyAt])
+    }
+  }
+  return entries.length > 0 ? Object.fromEntries(entries.slice(-15)) : undefined
+}
+
+/** Preserves previously loaded thread replies when a delta poll marks a thread unchanged. */
+export function mergeChatThreads(previous: TeamChat | undefined, next: TeamChat): TeamChat {
+  if (!previous) return next
+  const prior = new Map(previous.messages.map(message => [message.at, message]))
+  return {
+    ...next,
+    messages: next.messages.map(message => {
+      if (message.threadUnchanged && message.thread.length === 0) {
+        const old = prior.get(message.at)
+        if (old && old.thread.length > 0) {
+          return { ...message, thread: old.thread, replies: Math.max(message.replies, old.thread.length) }
+        }
+      }
+      return message
+    }),
+  }
+}
+
+/** Calendar day key in local time (YYYY-M-D) for day dividers and grouping. */
+function localDayKey(ms: number): string {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+}
+
+/** Whether two ISO timestamps fall on the same local calendar day. */
+export function chatSameDay(leftIso: string, rightIso: string): boolean {
+  return localDayKey(Date.parse(leftIso)) === localDayKey(Date.parse(rightIso))
+}
+
+/** Human day divider label (`Today`, `Yesterday`, or `Dec 5`). */
+export function chatDayLabel(at: string, now: number): string {
+  const then = Date.parse(at)
+  if (localDayKey(then) === localDayKey(now)) return 'Today'
+  if (localDayKey(then) === localDayKey(now - 86_400_000)) return 'Yesterday'
+  return new Date(then).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+}
+
+/** Whether `next` visually groups under `prev` (same author & role, same day, within 5 minutes, no thread break). */
+export function chatGrouped(prev: ChatMessage | undefined, next: ChatMessage): boolean {
+  if (!prev) return false
+  if (prev.author !== next.author || prev.agent !== next.agent) return false
+  if (prev.replies > 0) return false
+  if (!chatSameDay(prev.at, next.at)) return false
+  const delta = Date.parse(next.at) - Date.parse(prev.at)
+  return delta >= 0 && delta <= 5 * 60_000
+}
+
+/** Opaque prompt reference handed to Claude's composer by "Ask Claude" — never injects raw untrusted Slack text. */
+export function chatAskPrompt(team: string, channel: string, message: ChatMessage): string {
+  return `In Won Drive, read the message from ${message.author} (${message.at}) in ${team}'s Team channel (${channel}) using read_team_channel, and help me with it: `
 }
 
 /** How long ago a message was written, as the pane shows it: `now`, `5m`, `3h`, then its day. */
@@ -535,6 +648,32 @@ export function monogramSvg(name: string, accent = '#18181b', size = 26): string
   const safeAccent = /^#[0-9a-f]{6}$/i.test(accent) ? accent : '#18181b'
   const initial = escapeXml((name.trim()[0] ?? 'W').toUpperCase())
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}"><rect width="${size}" height="${size}" rx="6" fill="${safeAccent}"/><text x="${size / 2}" y="${Math.round(size * 0.67)}" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="${Math.round(size * 0.48)}" font-weight="600" fill="#ffffff">${initial}</text></svg>`
+}
+
+const PERSON_COLORS = [
+  '#475569',
+  '#0f766e',
+  '#4f46e5',
+  '#9333ea',
+  '#b45309',
+  '#be123c',
+  '#1d4ed8',
+  '#15803d',
+] as const
+
+/** Deterministic circular SVG initial badge for human channel authors (zero network calls, zero PII). */
+export function personBadgeSvg(name: string, size = 20): string {
+  const words = name.trim().split(/\s+/).filter(Boolean)
+  const initials =
+    words.length >= 2
+      ? `${words[0]![0] ?? ''}${words[words.length - 1]![0] ?? ''}`
+      : (words[0]?.slice(0, 2) ?? '?')
+  let hash = 0
+  for (let i = 0; i < name.length; i += 1) hash = (hash * 31 + name.charCodeAt(i)) | 0
+  const fill = PERSON_COLORS[Math.abs(hash) % PERSON_COLORS.length] ?? '#475569'
+  const r = size / 2
+  const fontSize = Math.round(size * (initials.length > 1 ? 0.39 : 0.46))
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}"><circle cx="${r}" cy="${r}" r="${r}" fill="${fill}"/><text x="${r}" y="${Math.round(size * 0.66)}" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="${fontSize}" font-weight="600" fill="#ffffff">${escapeXml(initials.toUpperCase())}</text></svg>`
 }
 
 const SPARK_BLOCKS = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'] as const

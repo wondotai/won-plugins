@@ -83,6 +83,12 @@ export type TeamRepositoryEntry = {
   repositories: string[]
 }
 
+/** A safe external HTTPS link extracted from a human channel message. */
+export type ChatLink = {
+  label: string
+  href: string
+}
+
 /** One message of a team's Team channel, as Drive's `read_team_channel` gives it: words, who wrote them and when. */
 export type ChatMessage = {
   /** ISO time the message was written. */
@@ -93,10 +99,22 @@ export type ChatMessage = {
   text: string
   /** Names of the files on the message. */
   files: string[]
+  /** Whether the message was edited in Slack. */
+  edited?: boolean
+  /** Server-verified mention of the signed-in reader. */
+  mentionsSelf?: boolean
+  /** Safe external HTTPS links from a human message. */
+  links?: ChatLink[]
   /** How many replies the message has in Slack. */
   replies: number
+  /** Up to four display names of people who replied in this thread. */
+  repliers?: string[]
+  /** ISO time of the newest reply in this thread. */
+  lastReplyAt?: string
   /** The newest replies, oldest first. */
   thread: ChatMessage[]
+  /** True on a delta poll when the server skipped re-reading unchanged replies. */
+  threadUnchanged?: boolean
 }
 
 export type TeamChat = {
@@ -106,6 +124,14 @@ export type TeamChat = {
   writes: boolean
   /** This Drive connection may send a message to the channel. */
   sends: boolean
+  /** Validated Slack redirect URL to open this channel in Slack. */
+  slackUrl?: string
+  /** Name-based Drive URL to open this team's channel page and connect Slack. */
+  connectUrl?: string
+  /** True while the team's Agent is actively working on a thread in this channel. */
+  agentWorking?: boolean
+  /** Opaque HMAC cursor echoed on steady-state polls to avoid redundant Slack checks. */
+  cursor?: string
   /** The newest messages, oldest first. */
   messages: ChatMessage[]
 }
