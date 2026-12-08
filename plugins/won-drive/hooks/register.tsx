@@ -114,7 +114,9 @@ function patch($: EngineInterface, fields: Partial<DriveView>): Promise<DriveVie
 
 /** What a person does when the Drive connection waits on their sign-in; shown in the pane, the bar and by /drive-build. */
 export const SIGN_IN =
-  'Sign in to Won Drive to use it here: under Connectors choose won-drive and sign in, or run /mcp in a terminal. Then press ↻.'
+  'Sign in to Won Drive to use it here: run /mcp and choose plugin:won-drive:won-drive, or in the desktop app choose won-drive under Connectors.'
+
+const SIGN_IN_CHECK_MS = 3000
 
 /** No Drive connection answers until the person signs in. */
 class SignInNeeded extends Error {
@@ -564,12 +566,39 @@ async function load(
         const opened = await $.ui.open({ id: PANE, title: TITLE })
         if (opened.isPlaced) await patch($, { paneOpen: true })
       }
+      awaitSignIn($, options)
       return
     }
     if (!mode.background) {
       await patch($, { status: 'error', error: reason(error) })
     }
   }
+}
+
+let signInWatch: { cancel: () => void } | undefined
+
+/** While the pane shows the sign-in step, asks every few seconds whether the person has signed in, and loads when they have. */
+function awaitSignIn($: EngineInterface, options: Options): void {
+  signInWatch?.cancel()
+  let asking = false
+  const watch = $.clock.every(SIGN_IN_CHECK_MS, () => {
+    if (asking) return
+    asking = true
+    void (async () => {
+      const shown = await read($, view)
+      if (shown.status !== 'error' || shown.error !== SIGN_IN) return watch.cancel()
+      const signedIn = await findServer($).then(
+        () => true,
+        () => false,
+      )
+      if (!signedIn) return
+      watch.cancel()
+      await load($, options, { background: false })
+    })().finally(() => {
+      asking = false
+    })
+  })
+  signInWatch = watch
 }
 
 async function reportTurnUsage(

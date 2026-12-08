@@ -624,6 +624,47 @@ test('a connection that waits on sign-in opens the panel with the step, and /dri
   expect(submitted).toEqual([])
 })
 
+test('the panel loads by itself once the person has signed in', async ($, on) => {
+  let signedIn = false
+  const clock = mock.clock(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.status', () => ({ value: undefined }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.info', () => ({ value: { transcriptPath: '', isHosted: true } }))
+  on('session.repo', () => ({ value: null }))
+  on('tool.list', () => ({ value: [] }))
+  on('mcp.connect', (_, e) => ({
+    value:
+      e.server !== 'won-drive'
+        ? { isConnected: false, reason: 'unlisted', message: `${e.server} is not listed.` }
+        : signedIn
+          ? { isConnected: true, server: 'plugin:won-drive:won-drive' }
+          : { isConnected: false, reason: 'auth', message: 'won-drive needs sign-in.' },
+  }))
+  on('mcp.call', (_, e) =>
+    e.tool === 'list_teams' ? text({ teams: ['Acme'] }) : text({ projects: [], records: [], rows: [] }),
+  )
+  on('store.get', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+
+  await $.session.start(SESSION)
+  await clock.advance(50)
+  await flushMicrotasks()
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /Sign in to Won Drive/ })).toBeDefined()
+
+  await clock.advance(3000)
+  await flushMicrotasks(40)
+  expect(await ui.find({ type: 'Text', text: /Sign in to Won Drive/ })).toBeDefined()
+
+  signedIn = true
+  await clock.advance(3000)
+  await flushMicrotasks(200)
+  expect(await ui.find({ type: 'Text', text: /Sign in to Won Drive/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Acme/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('/drive-build command submits a Drive page-building prompt', async ($, on) => {
   const submitted: string[] = []
   const clock = mock.clock(on)

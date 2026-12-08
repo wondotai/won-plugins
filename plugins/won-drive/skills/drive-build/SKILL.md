@@ -37,7 +37,7 @@ Every save lands in one team. When the person belongs to several, pass `team`: t
 
 ## When a save is refused for sign-in
 
-- "Sign in to Won Drive…" or a connection that needs authentication: the person signs in to **won-drive** under Connectors (or with `/mcp` in a terminal), then asks again.
+- "Sign in to Won Drive…" or a connection that needs authentication: the person runs `/mcp` and chooses **plugin:won-drive:won-drive** (in the desktop app: **won-drive** under Connectors), then asks again.
 - "This app's sign-in does not let it save a draft": the person signs in again and allows it.
 
 Do not plan or describe a page as built while either holds.
