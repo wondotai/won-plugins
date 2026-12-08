@@ -39,7 +39,13 @@ const TAB_LABELS: Record<DriveTab, string> = {
   projects: 'Projects',
   sources: 'Sources',
 }
-const SHOWN_CHAT = 7
+const INLINE_CHAT_COUNT = 7
+
+export type PaneLayout = {
+  bodyColumns: number
+  bodyRows: number
+  placement: 'dock' | 'inline' | 'widget' | 'full'
+}
 
 export type PaneKit = Pick<
   Elements['terminal'],
@@ -56,7 +62,6 @@ export type PaneActions = {
   onSelectTab: (tab: DriveTab) => void | Promise<void>
   onAddToThread: (text: string) => void | Promise<void>
   onOpenProject: (project: Project) => void | Promise<void>
-  onToggleAllChat: () => void | Promise<void>
   onToggleThread: (at: string) => void | Promise<void>
   onEnablePanelChat: () => void | Promise<void>
   onCancelPanelChat: () => void | Promise<void>
@@ -141,11 +146,13 @@ export function widgetView(kit: PaneKit, v: DriveView, actions: PaneActions): Re
 export function paneView(
   kit: PaneKit,
   v: DriveView,
-  bodyColumns: number,
+  layout: PaneLayout,
   actions: PaneActions,
   facts: PaneFacts,
 ): RenderElement {
   const { Box, Text, Button, Select, Link, Input, Markdown, Svg } = kit
+  const { bodyColumns, bodyRows, placement } = layout
+  const frozen = Boolean(v.team) && (placement === 'dock' || placement === 'full') && bodyRows >= 16
   const accent = teamAccent(v.card?.accent, v.darkMode)
   const sparkStroke = accent ?? '#818cf8'
   const today = todayUtc()
@@ -155,9 +162,10 @@ export function paneView(
   const tab = shownTab(v)
   const folders = [...new Set(v.projects.map(p => p.folder ?? ''))]
   const chatMessages = v.chat?.messages ?? []
-  const hiddenChat = v.showAllChat ? 0 : Math.max(0, chatMessages.length - SHOWN_CHAT)
-  const shownChat = hiddenChat > 0 ? chatMessages.slice(-SHOWN_CHAT) : chatMessages
+  const shownChat = frozen ? chatMessages : chatMessages.slice(-INLINE_CHAT_COUNT)
   const canSendChat = Boolean(v.chat && v.chat.writes && (v.chat.sends || v.panelChatReady))
+  const chatScroll = Math.max(0, v.chatScroll ?? 0)
+  const tabScroll = Math.max(0, v.tabScroll ?? 0)
   const now = Date.now()
 
   const renderMessage = (
@@ -422,8 +430,8 @@ export function paneView(
     )
   }
 
-  return (
-    <Box flexDirection="column" gap="md" paddingX="sm" paddingY="xs">
+  const frozenHeader = (
+    <Box flexDirection="column" gap="sm" flexShrink={0}>
       {/* Top toolbar (multi-team switcher on left, refresh on right) + cover photo + brand header */}
       <Box flexDirection="column" gap="sm">
         <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
@@ -546,6 +554,118 @@ export function paneView(
         </Box>
       )}
 
+      {/* Channel bar pinned under the tabs on Chat */}
+      {tab === 'chat' && v.chat && (
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+          <Box flexDirection="row" alignItems="center" gap="sm">
+            <Text size="footnote" weight="semibold" wrap="truncate-end">
+              {v.chat.channel}
+            </Text>
+            {v.chat.agentWorking && (
+              <Text size="caption" weight="medium" color="claude">
+                Agent working
+              </Text>
+            )}
+          </Box>
+          {v.chat.slackUrl && <Link href={v.chat.slackUrl} label="Open in Slack" />}
+        </Box>
+      )}
+      {tab === 'chat' && Boolean(v.chatNote) && (
+        <Text size="footnote" dimColor>
+          {v.chatNote}
+        </Text>
+      )}
+    </Box>
+  )
+
+  const chatFooter =
+    tab === 'chat' ? (
+      <Box flexDirection="column" gap="xs" flexShrink={0}>
+        {canSendChat && v.chat && (
+          <Input
+            key={`chat-input:${v.chatSent ?? 0}`}
+            placeholder={`Message ${v.chat.channel}`}
+            submitLabel="Send"
+            rows={2}
+            onSubmit={actions.onSendChat}
+          />
+        )}
+        {v.chat && v.chat.writes && !v.chat.sends && !v.panelChatReady && (
+          <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="xs">
+            {v.panelAuthUrl ? (
+              <>
+                <Text size="footnote">Approve panel chat in your browser, then return here.</Text>
+                <Box flexDirection="row" alignItems="center" gap="sm">
+                  <Link href={v.panelAuthUrl} label="Approve in Drive" />
+                  <Button key="panel-auth-cancel" plain dimColor onPress={actions.onCancelPanelChat}>
+                    <Text size="caption" dimColor>
+                      Cancel
+                    </Text>
+                  </Button>
+                </Box>
+              </>
+            ) : (
+              <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+                <Text size="footnote" dimColor>
+                  Enable chat to send messages from this panel.
+                </Text>
+                <Button key="panel-auth-start" variant="primary" onPress={actions.onEnablePanelChat}>
+                  Enable chat
+                </Button>
+              </Box>
+            )}
+            {v.panelAuthError && (
+              <Text size="caption" color="error">
+                {v.panelAuthError}
+              </Text>
+            )}
+          </Box>
+        )}
+        {v.chat && !v.chat.writes && (
+          <Box flexDirection="column" gap="xs">
+            <Text size="footnote" dimColor>
+              {facts.connectSlack}
+            </Text>
+            {v.chat.connectUrl && <Link href={v.chat.connectUrl} label="Connect Slack" />}
+          </Box>
+        )}
+        {v.chatSending && (
+          <Text size="caption" dimColor>
+            Sending…
+          </Text>
+        )}
+        {v.chatError && (
+          <Text size="footnote" color="error">
+            {v.chatError}
+          </Text>
+        )}
+      </Box>
+    ) : null
+
+  const chatStream = (
+    <Box flexDirection="column" gap="sm">
+      {shownChat.map((message, index) => {
+        const prev = shownChat[index - 1]
+        const showDay = !prev || !chatSameDay(prev.at, message.at)
+        const grouped = !showDay && chatGrouped(prev, message)
+        return (
+          <Box key={`chat-wrap:${message.at}:${index}`} flexDirection="column" gap="xs">
+            {showDay && (
+              <Box paddingTop={index > 0 ? 'xs' : undefined}>
+                <Text size="caption" weight="medium" dimColor>
+                  {chatDayLabel(message.at, now)}
+                </Text>
+              </Box>
+            )}
+            {renderMessage(message, `chat:${message.at}:${index}`, false, grouped)}
+          </Box>
+        )
+      })}
+    </Box>
+  )
+
+  const nonChatBody = (
+    <Box flexDirection="column" gap="md">
       {v.status === 'loading' && (
         <Text size="footnote" dimColor>
           Loading team data…
@@ -598,125 +718,6 @@ export function paneView(
             ) : (
               <Text color={accent}>{textSparkline(sparkValues)}</Text>
             ))}
-        </Box>
-      )}
-
-      {/* Team channel: the team's Slack channel, read live, and a composer for the person's own message */}
-      {tab === 'chat' && (
-        <Box flexDirection="column" gap="md">
-          {v.chat && (
-            <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-              <Box flexDirection="row" alignItems="center" gap="sm">
-                <Text size="footnote" weight="semibold" wrap="truncate-end">
-                  {v.chat.channel}
-                </Text>
-                {v.chat.agentWorking && (
-                  <Text size="caption" weight="medium" color="claude">
-                    Agent working
-                  </Text>
-                )}
-              </Box>
-              {v.chat.slackUrl && <Link href={v.chat.slackUrl} label="Open in Slack" />}
-            </Box>
-          )}
-          {v.chatNote && (
-            <Text size="footnote" dimColor>
-              {v.chatNote}
-            </Text>
-          )}
-          {v.chat && chatMessages.length > SHOWN_CHAT && (
-            <Button key="chat-toggle" plain dimColor onPress={actions.onToggleAllChat}>
-              <Text size="caption" color="ide">
-                {v.showAllChat
-                  ? 'Show recent only'
-                  : `Show ${hiddenChat} earlier ${hiddenChat === 1 ? 'message' : 'messages'}`}
-              </Text>
-            </Button>
-          )}
-          {v.chat && chatMessages.length === 0 && (
-            <Text size="footnote" dimColor>
-              No messages
-            </Text>
-          )}
-          {shownChat.length > 0 && (
-            <Box flexDirection="column" gap="sm">
-              {shownChat.map((message, index) => {
-                const prev = shownChat[index - 1]
-                const showDay = !prev || !chatSameDay(prev.at, message.at)
-                const grouped = !showDay && chatGrouped(prev, message)
-                return (
-                  <Box key={`chat-wrap:${message.at}:${index}`} flexDirection="column" gap="xs">
-                    {showDay && (
-                      <Box paddingTop={index > 0 ? 'xs' : undefined}>
-                        <Text size="caption" weight="medium" dimColor>
-                          {chatDayLabel(message.at, now)}
-                        </Text>
-                      </Box>
-                    )}
-                    {renderMessage(message, `chat:${message.at}:${index}`, false, grouped)}
-                  </Box>
-                )
-              })}
-            </Box>
-          )}
-          {canSendChat && v.chat && (
-            <Input
-              key={`chat-input:${v.chatSent ?? 0}`}
-              placeholder={`Message ${v.chat.channel}`}
-              submitLabel="Send"
-              rows={2}
-              onSubmit={actions.onSendChat}
-            />
-          )}
-          {v.chat && v.chat.writes && !v.chat.sends && !v.panelChatReady && (
-            <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="xs">
-              {v.panelAuthUrl ? (
-                <>
-                  <Text size="footnote">Approve panel chat in your browser, then return here.</Text>
-                  <Box flexDirection="row" alignItems="center" gap="sm">
-                    <Link href={v.panelAuthUrl} label="Approve in Drive" />
-                    <Button key="panel-auth-cancel" plain dimColor onPress={actions.onCancelPanelChat}>
-                      <Text size="caption" dimColor>
-                        Cancel
-                      </Text>
-                    </Button>
-                  </Box>
-                </>
-              ) : (
-                <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-                  <Text size="footnote" dimColor>
-                    Enable chat to send messages from this panel.
-                  </Text>
-                  <Button key="panel-auth-start" variant="primary" onPress={actions.onEnablePanelChat}>
-                    Enable chat
-                  </Button>
-                </Box>
-              )}
-              {v.panelAuthError && (
-                <Text size="caption" color="error">
-                  {v.panelAuthError}
-                </Text>
-              )}
-            </Box>
-          )}
-          {v.chat && !v.chat.writes && (
-            <Box flexDirection="column" gap="xs">
-              <Text size="footnote" dimColor>
-                {facts.connectSlack}
-              </Text>
-              {v.chat.connectUrl && <Link href={v.chat.connectUrl} label="Connect Slack" />}
-            </Box>
-          )}
-          {v.chatSending && (
-            <Text size="caption" dimColor>
-              Sending…
-            </Text>
-          )}
-          {v.chatError && (
-            <Text size="footnote" color="error">
-              {v.chatError}
-            </Text>
-          )}
         </Box>
       )}
 
@@ -845,6 +846,79 @@ export function paneView(
           ))}
         </Box>
       )}
+    </Box>
+  )
+
+  if (!frozen) {
+    return (
+      <Box flexDirection="column" gap="md" paddingX="sm" paddingY="xs">
+        {frozenHeader}
+        {tab === 'chat' ? (
+          <Box flexDirection="column" gap="md">
+            {v.chat && chatMessages.length === 0 && (
+              <Text size="footnote" dimColor>
+                No messages
+              </Text>
+            )}
+            {shownChat.length > 0 && chatStream}
+            {chatFooter}
+          </Box>
+        ) : (
+          nonChatBody
+        )}
+      </Box>
+    )
+  }
+
+  return (
+    <Box
+      flexDirection="column"
+      height={bodyRows}
+      overflow="hidden"
+      gap="sm"
+      paddingX="sm"
+      paddingY="xs"
+    >
+      {frozenHeader}
+
+      {/* Scrollable middle zone: fills exact remaining height; header & composer stay frozen */}
+      <Box flexDirection="column" flexGrow={1} overflow="hidden" position="relative">
+        {tab === 'chat' ? (
+          shownChat.length > 0 ? (
+            <Box
+              key="chat-viewport"
+              position="absolute"
+              bottom={chatScroll > 0 ? -chatScroll : 0}
+              left={0}
+              right={0}
+              flexDirection="column"
+            >
+              {chatStream}
+            </Box>
+          ) : (
+            <Box flexDirection="column" gap="xs">
+              {v.chat && chatMessages.length === 0 && (
+                <Text size="footnote" dimColor>
+                  No messages
+                </Text>
+              )}
+            </Box>
+          )
+        ) : (
+          <Box
+            key="tab-viewport"
+            position="absolute"
+            top={tabScroll > 0 ? -tabScroll : 0}
+            left={0}
+            right={0}
+            flexDirection="column"
+          >
+            {nonChatBody}
+          </Box>
+        )}
+      </Box>
+
+      {chatFooter}
     </Box>
   )
 }

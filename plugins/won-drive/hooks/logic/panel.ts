@@ -445,6 +445,63 @@ export function chatClockTime(at: string): string {
   return new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
 }
 
+/** Estimates rendered row height of chat messages so upward scrolling clamps cleanly near the oldest message. */
+export function estimateChatRows(
+  messages: readonly ChatMessage[],
+  expandedAt: string | undefined,
+  bodyColumns: number,
+): number {
+  const cols = Math.max(24, bodyColumns - 4)
+  let rows = 0
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i]!
+    const prev = messages[i - 1]
+    const newDay = !prev || !chatSameDay(prev.at, msg.at)
+    if (newDay) rows += 2.2
+    const grouped = !newDay && chatGrouped(prev, msg)
+    if (!grouped) rows += 1.8
+    const lines = msg.text
+      .split('\n')
+      .reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / cols)), 0)
+    rows += lines * 1.2 + 0.8
+    if (msg.links && msg.links.length > 0) rows += 1.5
+    if (msg.files.length > 0) rows += 1.6
+    if (msg.replies > 0) rows += 1.5
+    if (expandedAt === msg.at && msg.thread.length > 0) {
+      rows += 3.5 + estimateChatRows(msg.thread, undefined, Math.max(20, cols - 4))
+    }
+  }
+  return Math.ceil(rows) + 6
+}
+
+/** Estimates rendered row height of a non-chat tab body so downward scrolling clamps cleanly near the end. */
+export function estimateTabRows(v: DriveView, tab: DriveTab | undefined, bodyColumns: number): number {
+  const cols = Math.max(24, bodyColumns - 4)
+  if (tab === 'projects') {
+    const folders = new Set(v.projects.map(p => p.folder ?? '')).size
+    const projectRows = v.projects.reduce((sum, p) => {
+      const sectionsLen = p.sections.join(', ').length
+      return sum + 2 + Math.max(1, Math.ceil(sectionsLen / cols))
+    }, 0)
+    return Math.ceil(projectRows + folders * 2) + 6
+  }
+  if (tab === 'work') {
+    const decisions = v.activity.filter(e => e.kind === 'Decision')
+    const shown = v.showAllDecisions ? decisions : decisions.slice(0, 3)
+    const goalRows = v.goals.reduce((sum, g) => {
+      if (v.expandedGoalId !== g.id) return sum + 2.2
+      const statusLines = g.status ? Math.ceil(g.status.length / cols) : 0
+      return sum + 8 + statusLines
+    }, 0)
+    const decisionRows = shown.reduce((sum, d) => sum + 1.5 + Math.max(1, Math.ceil(d.text.length / cols)), 0)
+    return Math.ceil(goalRows + decisionRows + 8)
+  }
+  if (tab === 'sources') {
+    return Math.ceil((v.sources.length * 16) / cols) * 2.5 + 6
+  }
+  return v.sales ? 18 : 10
+}
+
 /** Whether `next` visually groups under `prev` (same author & role, same day, within 5 minutes, no thread break). */
 export function chatGrouped(prev: ChatMessage | undefined, next: ChatMessage): boolean {
   if (!prev) return false

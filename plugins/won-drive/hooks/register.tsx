@@ -11,6 +11,8 @@ import {
   STORE_DAYS_QUERY,
   STORE_READ,
   STORE_SOURCE,
+  estimateChatRows,
+  estimateTabRows,
   findShopifySource,
   knownChatThreads,
   mergeChatThreads,
@@ -119,7 +121,7 @@ const EMPTY: DriveView = {
 
 // Bump `shape` whenever DriveView fields change so old persisted state resets cleanly.
 const view = atom({ plugin: 'won-drive', key: 'view' } as const, EMPTY, {
-  shape: 'view-13',
+  shape: 'view-14',
 })
 
 function patch($: EngineInterface, fields: Partial<DriveView>): Promise<DriveView> {
@@ -395,44 +397,31 @@ async function readTeamChat(
   }
 }
 
-/** Scrolls the Won Drive pane to its bottom (newest chat message + composer) after the next render commits. */
-function scrollPaneToEnd($: EngineInterface): void {
-  void $.ui.scroll({ to: 'end', in: PANE }).catch(() => {})
-  $.clock.after(60, () => {
-    void $.ui.scroll({ to: 'end', in: PANE }).catch(() => {})
-  })
-}
-
 /** Reads the shown team's channel again and draws it, unless the person picked another team meanwhile. */
 async function refreshChat(
   $: EngineInterface,
   team: string,
-  options: { expandAt?: string; scroll?: boolean } = {},
+  options: { expandAt?: string; resetScroll?: boolean } = {},
 ): Promise<void> {
   const before = await read($, view)
   const sameTeam = before.team === team
   const priorChat = sameTeam ? before.chat : undefined
-  const previousLastAt = priorChat?.messages.at(-1)?.at
   const next = await readTeamChat($, team, {
     ...(priorChat?.cursor ? { cursor: priorChat.cursor } : {}),
     ...(knownChatThreads(priorChat) ? { knownThreads: knownChatThreads(priorChat) } : {}),
     ...(options.expandAt ? { expandAt: options.expandAt } : {}),
   })
   if (next === null) return
-  const updated = await update($, view, now => {
+  await update($, view, now => {
     if (now.team !== team) return now
     const mergedChat = next.chat ? mergeChatThreads(now.chat, next.chat) : undefined
-    return { ...now, chat: mergedChat, chatNote: next.chatNote }
+    return {
+      ...now,
+      chat: mergedChat,
+      chatNote: next.chatNote,
+      ...(options.resetScroll ? { chatScroll: 0 } : {}),
+    }
   })
-  const nextLastAt = updated.chat?.messages.at(-1)?.at
-  if (
-    updated.team === team &&
-    updated.paneOpen &&
-    shownTab(updated) === 'chat' &&
-    (options.scroll || (nextLastAt !== undefined && nextLastAt !== previousLastAt))
-  ) {
-    scrollPaneToEnd($)
-  }
 }
 
 let chatWatch: { cancel: () => void } | undefined
@@ -524,8 +513,7 @@ async function startPanelChatAuth($: EngineInterface): Promise<void> {
           watch.cancel()
           panelAuthWatch = undefined
           await $.store.set(PANEL_TOKEN_KEY, pollData.token)
-          await patch($, { panelChatReady: true, panelAuthUrl: undefined, panelAuthError: undefined })
-          scrollPaneToEnd($)
+          await patch($, { panelChatReady: true, panelAuthUrl: undefined, panelAuthError: undefined, chatScroll: 0 })
           return
         }
         if (pollData.status === 'expired' || pollData.status === 'full' || pollRes.status >= 400) {
@@ -597,8 +585,8 @@ async function sendChat($: EngineInterface, typed: string): Promise<void> {
         return
       }
     }
-    await update($, view, now => ({ ...now, chatSent: (now.chatSent ?? 0) + 1 }))
-    await refreshChat($, team, { scroll: true })
+    await update($, view, now => ({ ...now, chatSent: (now.chatSent ?? 0) + 1, chatScroll: 0 }))
+    await refreshChat($, team, { resetScroll: true })
   } catch (error) {
     await patch($, { chatError: reason(error) })
   } finally {
@@ -634,7 +622,8 @@ async function loadTeamData(
     chatNote: undefined,
     chatError: undefined,
     chatSending: false,
-    showAllChat: false,
+    chatScroll: 0,
+    tabScroll: 0,
     expandedChatAt: undefined,
   })
   showStatus($, updated, options)
@@ -747,7 +736,6 @@ async function loadTeamData(
     })
     showStatus($, ready, options)
     if (ready.chat || ready.chatNote) watchChat($, team)
-    if (ready.paneOpen && shownTab(ready) === 'chat') scrollPaneToEnd($)
   } catch (error) {
     if ((await read($, view)).team === team) {
       await patch($, { status: 'error', error: reason(error) })
@@ -1067,10 +1055,44 @@ export const register: Register = (on, rawOptions) => {
     })
   })
 
+  let lastBodyColumns = 48
+  let lastPlacement: 'dock' | 'inline' | 'full' | 'widget' = 'dock'
+
+  // Intercept wheel/key scrolls on the Pane so the top header, tabs, and Chat composer stay frozen
+  // while only the middle viewport scrolls smoothly.
+  on('ui.scroll', { requestId: PANE }, async ($, e, next) => {
+    const v = await read($, view)
+    if (!v.team || (lastPlacement !== 'dock' && lastPlacement !== 'full') || e.bodyRows < 16) {
+      return next(e)
+    }
+    const tab = shownTab(v)
+    const headerRows = v.mastheadDataUrl ? 12 : 8
+    const chromeRows = tab === 'chat' ? headerRows + 6 : headerRows
+    const viewportRows = Math.max(6, e.bodyRows - chromeRows)
+    if (tab === 'chat') {
+      const contentRows = estimateChatRows(v.chat?.messages ?? [], v.expandedChatAt, lastBodyColumns)
+      const maxScroll = Math.max(0, contentRows - viewportRows)
+      await update($, view, now => ({
+        ...now,
+        chatScroll: Math.max(0, Math.min(maxScroll, (now.chatScroll ?? 0) - e.by)),
+      }))
+    } else {
+      const contentRows = estimateTabRows(v, tab, lastBodyColumns)
+      const maxScroll = Math.max(0, contentRows - viewportRows)
+      await update($, view, now => ({
+        ...now,
+        tabScroll: Math.max(0, Math.min(maxScroll, (now.tabScroll ?? 0) + e.by)),
+      }))
+    }
+    return {}
+  }).catch(($, e, next) => (next.called ? undefined : next(e)))
+
   // Full Build 28 parity Pane (dock/inline) + compact Desktop widget.
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const table = $.ui.resolve(e)
     const v = await read($, view)
+    lastBodyColumns = e.props.bodyColumns ?? 48
+    lastPlacement = e.props.placement ?? 'dock'
     const kit = {
       Box: table.Box,
       Text: table.Text,
@@ -1100,15 +1122,11 @@ export const register: Register = (on, rawOptions) => {
         await update($, view, now => ({ ...now, showAllDecisions: !now.showAllDecisions }))
       },
       onSelectTab: async (tab: DriveTab) => {
-        const picked = await patch($, { tab })
-        // The channel is read only while it is shown, so what it shows first is read now and scrolled to newest.
+        const picked = await patch($, { tab, tabScroll: 0, ...(tab === 'chat' ? { chatScroll: 0 } : {}) })
+        // The channel is read only while it is shown, so what it shows first is read now.
         if (tab === 'chat' && picked.team && shownTab(picked) === 'chat') {
-          scrollPaneToEnd($)
-          await refreshChat($, picked.team, { scroll: true })
+          await refreshChat($, picked.team, { resetScroll: true })
         }
-      },
-      onToggleAllChat: async () => {
-        await update($, view, now => ({ ...now, showAllChat: !now.showAllChat }))
       },
       onToggleThread: async (at: string) => {
         const updated = await update($, view, now => ({
@@ -1142,8 +1160,16 @@ export const register: Register = (on, rawOptions) => {
       return widgetView(kit, v, actions)
     }
 
-    return paneView(kit, v, e.props.bodyColumns ?? 48, actions, {
-      connectSlack: CHAT_CONNECT_SLACK,
-    })
+    return paneView(
+      kit,
+      v,
+      {
+        bodyColumns: e.props.bodyColumns ?? 48,
+        bodyRows: e.props.scroll?.bodyRows ?? 30,
+        placement: e.props.placement ?? 'dock',
+      },
+      actions,
+      { connectSlack: CHAT_CONNECT_SLACK },
+    )
   })
 }

@@ -1164,3 +1164,124 @@ test('upgraded chat renders dark-mode contrast, delta cursor polling, lazy threa
   expect(calls.at(-1)?.args).toMatchObject({ cursor: '9999999999999.digest.proof' })
   await ui.unmount()
 })
+
+test('frozen header and tabs stay locked while wheel scroll moves only the middle viewport', async ($, on) => {
+  const passedThrough: unknown[] = []
+  const clock = mock.clock(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.status', () => ({ value: undefined }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.info', () => ({ value: { transcriptPath: '', isHosted: true } }))
+  on('session.repo', () => ({ value: null }))
+  on('tool.list', () => ({ value: [] }))
+  on('mcp.connect', () => ({ value: { isConnected: true, server: 'won-drive' } }))
+  on('store.get', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.scroll', (_, e) => {
+    passedThrough.push(e)
+    return {}
+  })
+  on('mcp.call', (_, e) => {
+    if (e.tool === 'list_teams') return text({ teams: ['Acme'] })
+    if (e.tool === 'read_team_channel') {
+      return text(
+        CHANNEL(
+          Array.from({ length: 16 }, (_, i) => ({
+            at: `2026-12-07T${String(10 + Math.floor(i / 2)).padStart(2, '0')}:${i % 2 === 0 ? '00' : '30'}:00.000Z`,
+            author: i % 2 === 0 ? 'Ana' : 'Ben',
+            text: `Message ${i + 1}: reviewing the weekly numbers and rollout steps.`,
+          })),
+        ),
+      )
+    }
+    if (e.tool === 'list_projects') {
+      return text({
+        projects: Array.from({ length: 14 }, (_, i) => ({
+          project: `p${i}`,
+          title: `Project ${i + 1}`,
+          folder: i < 7 ? 'Operations' : 'Growth',
+          sections: ['Overview', 'Metrics', 'Plan'],
+        })),
+      })
+    }
+    return text({ projects: [], records: [], rows: [] })
+  })
+
+  await $.session.start(SESSION)
+  await clock.advance(50)
+  await flushMicrotasks(40)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // Default frozen Chat viewport anchors newest messages at bottom = 0.
+  const chatBox0 = await ui.find({ key: 'chat-viewport' })
+  expect(chatBox0?.props.bottom).toBe(0)
+
+  // Scrolling up (by < 0) reveals older messages (bottom becomes negative) without moving the outer pane.
+  await $.ui.scroll({
+    component: 'Pane',
+    requestId: 'won-drive',
+    offset: 0,
+    by: -5,
+    bodyRows: 30,
+    contentRows: 30,
+    origin: { kind: 'person' },
+  })
+  await flushMicrotasks(20)
+  expect((await ui.find({ key: 'chat-viewport' }))?.props.bottom).toBe(-5)
+  expect(passedThrough).toHaveLength(0)
+
+  // Scrolling back down reduces the upward offset smoothly.
+  await $.ui.scroll({
+    component: 'Pane',
+    requestId: 'won-drive',
+    offset: 0,
+    by: 3,
+    bodyRows: 30,
+    contentRows: 30,
+    origin: { kind: 'person' },
+  })
+  await flushMicrotasks(20)
+  expect((await ui.find({ key: 'chat-viewport' }))?.props.bottom).toBe(-2)
+
+  // Switching to Projects resets scroll to top = 0; scrolling down shifts top negative.
+  await ui.press({ key: 'tab:projects' })
+  await flushMicrotasks(20)
+  expect((await ui.find({ key: 'tab-viewport' }))?.props.top).toBe(0)
+  await $.ui.scroll({
+    component: 'Pane',
+    requestId: 'won-drive',
+    offset: 0,
+    by: 4,
+    bodyRows: 30,
+    contentRows: 30,
+    origin: { kind: 'person' },
+  })
+  await flushMicrotasks(20)
+  expect((await ui.find({ key: 'tab-viewport' }))?.props.top).toBe(-4)
+  expect(passedThrough).toHaveLength(0)
+
+  // Switching back to Chat resets chat-viewport to newest (bottom = 0).
+  await ui.press({ key: 'tab:chat' })
+  await flushMicrotasks(20)
+  expect((await ui.find({ key: 'chat-viewport' }))?.props.bottom).toBe(0)
+  await ui.unmount()
+
+  // Inline placement falls back to natural flow and passes ui.scroll through to the engine.
+  const inlineUi = await $.ui.mount({
+    ...PANE,
+    props: { ...PANE.props, placement: 'inline' },
+    surface: 'terminal',
+  })
+  expect(await inlineUi.find({ key: 'chat-viewport' })).toBeUndefined()
+  await $.ui.scroll({
+    component: 'Pane',
+    requestId: 'won-drive',
+    offset: 0,
+    by: 2,
+    bodyRows: 30,
+    contentRows: 60,
+    origin: { kind: 'person' },
+  })
+  expect(passedThrough).toHaveLength(1)
+  await inlineUi.unmount()
+})
