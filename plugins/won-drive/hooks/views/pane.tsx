@@ -39,7 +39,7 @@ const TAB_LABELS: Record<DriveTab, string> = {
   projects: 'Projects',
   sources: 'Sources',
 }
-const SHOWN_CHAT = 4
+const SHOWN_CHAT = 7
 
 export type PaneKit = Pick<
   Elements['terminal'],
@@ -502,20 +502,34 @@ export function paneView(
         </Box>
       </Box>
 
-      {/* Switcher: native active pill with quiet hoverable sibling tabs (adapts cleanly to light, dark, and auto themes) */}
+      {/* Switcher: full-width equal-column Cupertino rail with native primary active pill */}
       {tabs.length > 1 && (
-        <Box flexDirection="row" alignItems="center" gap="xs" flexWrap="wrap">
-          {tabs.map(name =>
-            name === tab ? (
-              <Button
-                key={`tab:${name}`}
-                variant="primary"
-                onPress={() => actions.onSelectTab(name)}
-              >
-                {TAB_LABELS[name]}
-              </Button>
-            ) : (
-              <Box key={`tab-cell:${name}`} paddingX="xs">
+        <Box
+          flexDirection="row"
+          alignItems="center"
+          width="100%"
+          borderStyle="round"
+          borderDimColor
+          paddingX="xs"
+        >
+          {tabs.map(name => (
+            <Box
+              key={`tab-cell:${name}`}
+              width={`${Math.floor(100 / tabs.length)}%`}
+              flexGrow={1}
+              flexDirection="row"
+              justifyContent="center"
+              alignItems="center"
+            >
+              {name === tab ? (
+                <Button
+                  key={`tab:${name}`}
+                  variant="primary"
+                  onPress={() => actions.onSelectTab(name)}
+                >
+                  {TAB_LABELS[name]}
+                </Button>
+              ) : (
                 <Button
                   key={`tab:${name}`}
                   plain
@@ -526,9 +540,9 @@ export function paneView(
                     {TAB_LABELS[name]}
                   </Text>
                 </Button>
-              </Box>
-            ),
-          )}
+              )}
+            </Box>
+          ))}
         </Box>
       )}
 
@@ -625,7 +639,7 @@ export function paneView(
             </Text>
           )}
           {shownChat.length > 0 && (
-            <Box flexDirection="column" gap="md">
+            <Box flexDirection="column" gap="sm">
               {shownChat.map((message, index) => {
                 const prev = shownChat[index - 1]
                 const showDay = !prev || !chatSameDay(prev.at, message.at)
