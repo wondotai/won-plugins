@@ -1,4 +1,6 @@
 import type {
+  DriveTab,
+  DriveView,
   ChatMessage,
   DriveGoalStanding,
   SalesDay,
@@ -291,6 +293,29 @@ function chatMessage(value: unknown, depth: number): ChatMessage[] {
       thread,
     },
   ]
+}
+
+/** The parts of the pane this team has something in, in the order the switcher draws them. */
+export function paneTabs(v: DriveView): DriveTab[] {
+  const work = v.card?.work
+  const data =
+    v.sales !== undefined ||
+    v.salesError !== undefined ||
+    v.goals.length > 0 ||
+    v.activity.some(entry => entry.kind === 'Decision') ||
+    (work != null && (work.threads > 0 || work.turns > 0))
+  return [
+    ...(data ? ['data' as const] : []),
+    ...(v.chat || v.chatNote ? ['chat' as const] : []),
+    ...(v.status === 'ready' && v.team ? ['projects' as const] : []),
+    ...(v.sources.length > 0 ? ['sources' as const] : []),
+  ]
+}
+
+/** The part of the pane drawn now: the one the person picked while the team has it, else the first. */
+export function shownTab(v: DriveView): DriveTab | undefined {
+  const tabs = paneTabs(v)
+  return v.tab !== undefined && tabs.includes(v.tab) ? v.tab : tabs[0]
 }
 
 /** A team's Team channel from Drive's `read_team_channel`: null when the answer is not an open channel. */

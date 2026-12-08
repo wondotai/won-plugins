@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PluginOptions, Register } from 'claude-code'
 
-import type { DriveView, Project, TeamCard, TeamChat, TeamRepositoryEntry } from '../types'
+import type { DriveTab, DriveView, Project, TeamCard, TeamChat, TeamRepositoryEntry } from '../types'
 import {
   ROADMAP_ACTIVITY,
   ROADMAP_GOALS,
@@ -21,6 +21,7 @@ import {
   readSourceNames,
   readTeamCard,
   readTeamCardImages,
+  shownTab,
 } from './logic/panel'
 import {
   driveTeamForRepository,
@@ -107,12 +108,11 @@ const EMPTY: DriveView = {
   goals: [],
   activity: [],
   projects: [],
-  showProjects: false,
 }
 
 // Bump `shape` whenever DriveView fields change so old persisted state resets cleanly.
 const view = atom({ plugin: 'won-drive', key: 'view' } as const, EMPTY, {
-  shape: 'view-10',
+  shape: 'view-11',
 })
 
 function patch($: EngineInterface, fields: Partial<DriveView>): Promise<DriveView> {
@@ -388,7 +388,7 @@ async function refreshChat($: EngineInterface, team: string): Promise<void> {
 
 let chatWatch: { cancel: () => void } | undefined
 
-/** While the pane shows a team's channel, reads it again twice a minute. */
+/** While the pane shows a team's channel, reads it again twice a minute. Another part of the pane shown, nothing is read. */
 function watchChat($: EngineInterface, team: string): void {
   chatWatch?.cancel()
   let asking = false
@@ -398,7 +398,7 @@ function watchChat($: EngineInterface, team: string): void {
     void (async () => {
       const shown = await read($, view)
       if (shown.team !== team || (!shown.chat && !shown.chatNote)) return watch.cancel()
-      if (!shown.paneOpen || shown.chatSending) return
+      if (!shown.paneOpen || shown.chatSending || shownTab(shown) !== 'chat') return
       await refreshChat($, team)
     })().finally(() => {
       asking = false
@@ -449,8 +449,6 @@ async function loadTeamData(
     projects: [],
     expandedGoalId: undefined,
     showAllDecisions: false,
-    showAllSources: false,
-    showProjects: false,
     chat: undefined,
     chatNote: undefined,
     chatError: undefined,
@@ -565,8 +563,6 @@ async function loadTeamData(
       projects,
       chat: chatAnswer?.chat,
       chatNote: chatAnswer?.chatNote,
-      // Auto-expand Projects when a team has no Sales or Roadmap goals so the pane is immediately useful.
-      showProjects: goals.length === 0 && sales === undefined && projects.length > 0,
     })
     showStatus($, ready, options)
     if (ready.chat || ready.chatNote) watchChat($, team)
@@ -913,11 +909,10 @@ export const register: Register = (on, rawOptions) => {
       onToggleAllDecisions: async () => {
         await update($, view, now => ({ ...now, showAllDecisions: !now.showAllDecisions }))
       },
-      onToggleAllSources: async () => {
-        await update($, view, now => ({ ...now, showAllSources: !now.showAllSources }))
-      },
-      onToggleProjects: async () => {
-        await update($, view, now => ({ ...now, showProjects: !now.showProjects }))
+      onSelectTab: async (tab: DriveTab) => {
+        const picked = await patch($, { tab })
+        // The channel is read only while it is shown, so what it shows first is read now.
+        if (tab === 'chat' && picked.team && shownTab(picked) === 'chat') await refreshChat($, picked.team)
       },
       onToggleAllChat: async () => {
         await update($, view, now => ({ ...now, showAllChat: !now.showAllChat }))

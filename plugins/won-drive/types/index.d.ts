@@ -110,6 +110,9 @@ export type TeamChat = {
   messages: ChatMessage[]
 }
 
+/** One part of the pane, picked in the switcher under its header. */
+export type DriveTab = 'data' | 'chat' | 'projects' | 'sources'
+
 export type DriveView = {
   status: 'idle' | 'loading' | 'ready' | 'error'
   /** Connected Drive MCP server name in this session, once discovered. */
@@ -129,10 +132,8 @@ export type DriveView = {
   expandedGoalId?: string
   /** Whether all decisions are expanded in the pane. */
   showAllDecisions?: boolean
-  /** Whether all sources are expanded in the pane. */
-  showAllSources?: boolean
-  /** Whether the Projects list is expanded in the pane. */
-  showProjects?: boolean
+  /** The part of the pane the person picked. Absent, or naming a part this team has nothing in, the first part shows. */
+  tab?: DriveTab
   /** Team card metadata (from MCP read_team_card or REST teams/card). */
   card?: TeamCard
   /** Team cover photo (masthead) data URL. */

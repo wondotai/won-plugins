@@ -241,14 +241,16 @@ test('full Build 28 panel parity across terminal and desktop surfaces (MCP-only 
     await ui.press({ key: 'decisions-toggle' })
     expect(await ui.find({ type: 'Text', text: /Move email to Klaviyo/ }), `${surface}: 4th decision shown`).toBeDefined()
 
-    // Sources show +1 toggle when > 6.
-    expect(await ui.find({ key: 'sources-more' }), `${surface}: sources +1`).toBeDefined()
-    await ui.press({ key: 'sources-more' })
+    // The switcher draws one part of the pane at a time.
+    expect(await ui.find({ type: 'Text', text: /Recharge/ }), `${surface}: sources closed`).toBeUndefined()
+    await ui.press({ key: 'tab:sources' })
+    expect(await ui.find({ key: 'goal:g-active' }), `${surface}: one part at a time`).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: /Recharge/ }), `${surface}: 7th source shown`).toBeDefined()
 
-    // Projects toggle + click to insert prompt.
-    await ui.press({ key: 'projects-toggle' })
+    // Projects: click to insert prompt.
+    await ui.press({ key: 'tab:projects' })
     await ui.press({ key: 'project:plan' })
+    await ui.press({ key: 'tab:data' })
     expect(filled.at(-1)).toBe(
       'In Won Drive, read the Project "Plan" (plan) of the team "Acme". ',
     )
@@ -813,7 +815,6 @@ test("the pane shows the team's channel, reads it again twice a minute, and send
   await flushMicrotasks(40)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /^TEAM CHANNEL$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^#acme-team$/ })).toBeDefined()
   expect(await ui.find({ type: 'Markdown', text: /^Morning\. Numbers are in\.$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^Plan\.pdf$/ })).toBeDefined()
@@ -851,6 +852,18 @@ test("the pane shows the team's channel, reads it again twice a minute, and send
   await ui.input({ key: 'chat-input:1', text: '   ' })
   await flushMicrotasks(20)
   expect(calls.filter(call => call.tool === 'post_team_channel')).toHaveLength(1)
+
+  // Another part of the pane shown, the channel is not read; shown again, it is read at once.
+  await ui.press({ key: 'tab:projects' })
+  await flushMicrotasks(20)
+  expect(await ui.find({ type: 'Markdown', text: /^On it\.$/ })).toBeUndefined()
+  await clock.advance(60_000)
+  await flushMicrotasks(40)
+  expect(calls.filter(call => call.tool === 'read_team_channel')).toHaveLength(3)
+  await ui.press({ key: 'tab:chat' })
+  await flushMicrotasks(40)
+  expect(calls.filter(call => call.tool === 'read_team_channel')).toHaveLength(4)
+  expect(await ui.find({ type: 'Markdown', text: /^On it\.$/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -925,7 +938,7 @@ test('the pane draws a field only where a message can be sent, and says what a p
   for (const none of [() => text({ team: 'Acme', state: 'none' }), () => refused('Unknown tool: read_team_channel')]) {
     answer = none
     await refresh()
-    expect(await ui.find({ type: 'Text', text: /^TEAM CHANNEL$/ })).toBeUndefined()
+    expect(await ui.find({ key: 'tab:chat' })).toBeUndefined()
   }
   await ui.unmount()
 })

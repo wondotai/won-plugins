@@ -3,7 +3,7 @@
 /* @jsxFrag Fragment */
 import type { Elements, RenderElement } from 'claude-code'
 
-import type { ChatMessage, DriveGoalStanding, DriveView, Project, TeamGoal } from '../../types'
+import type { ChatMessage, DriveGoalStanding, DriveTab, DriveView, Project, TeamGoal } from '../../types'
 import {
   accentBarSvg,
   avatarSvg,
@@ -21,10 +21,17 @@ import {
   sparklineSvg,
   textSparkline,
   whole,
+  paneTabs,
+  shownTab,
 } from '../logic/panel'
 
 const SHOWN_DECISIONS = 3
-const SHOWN_SOURCES = 6
+const TAB_LABELS: Record<DriveTab, string> = {
+  data: 'Data',
+  chat: 'Chat',
+  projects: 'Projects',
+  sources: 'Sources',
+}
 const SHOWN_CHAT = 6
 
 export type PaneKit = Pick<
@@ -39,8 +46,7 @@ export type PaneActions = {
   onSelectTeam: (team: string) => void | Promise<void>
   onToggleGoal: (goalId: string) => void | Promise<void>
   onToggleAllDecisions: () => void | Promise<void>
-  onToggleAllSources: () => void | Promise<void>
-  onToggleProjects: () => void | Promise<void>
+  onSelectTab: (tab: DriveTab) => void | Promise<void>
   onAddToThread: (text: string) => void | Promise<void>
   onOpenProject: (project: Project) => void | Promise<void>
   onToggleAllChat: () => void | Promise<void>
@@ -137,8 +143,8 @@ export function paneView(
   const today = todayUtc()
   const decisions = v.activity.filter(entry => entry.kind === 'Decision')
   const shownDecisions = v.showAllDecisions ? decisions : decisions.slice(0, SHOWN_DECISIONS)
-  const hiddenSources = v.showAllSources ? 0 : Math.max(0, v.sources.length - SHOWN_SOURCES)
-  const shownSources = hiddenSources > 0 ? v.sources.slice(0, SHOWN_SOURCES) : v.sources
+  const tabs = paneTabs(v)
+  const tab = shownTab(v)
   const folders = [...new Set(v.projects.map(p => p.folder ?? ''))]
   const chatMessages = v.chat?.messages ?? []
   const hiddenChat = v.showAllChat ? 0 : Math.max(0, chatMessages.length - SHOWN_CHAT)
@@ -371,6 +377,32 @@ export function paneView(
         </Box>
       </Box>
 
+      {/* Switcher: one part of the pane at a time */}
+      {tabs.length > 1 && (
+        <Box flexDirection="row" borderStyle="round" borderDimColor>
+          {tabs.map(name => (
+            <Box
+              key={`tab-cell:${name}`}
+              flexGrow={1}
+              flexDirection="row"
+              justifyContent="center"
+              {...(name === tab ? { backgroundColor: 'subtle' as const } : {})}
+            >
+              <Button
+                key={`tab:${name}`}
+                plain
+                dimColor={name !== tab}
+                onPress={() => actions.onSelectTab(name)}
+              >
+                <Text size="caption" weight={name === tab ? 'semibold' : 'medium'} dimColor={name !== tab}>
+                  {TAB_LABELS[name]}
+                </Text>
+              </Button>
+            </Box>
+          ))}
+        </Box>
+      )}
+
       {v.status === 'loading' && (
         <Text size="footnote" dimColor>
           Loading team data…
@@ -385,7 +417,7 @@ export function paneView(
       )}
 
       {/* Sales Card (Exact Date Range + Full-Width Area Sparkline) */}
-      {!v.sales && v.salesError && (
+      {tab === 'data' && !v.sales && v.salesError && (
         <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="xs">
           <Text size="caption" weight="semibold" dimColor>
             SHOPIFY
@@ -395,7 +427,7 @@ export function paneView(
           </Text>
         </Box>
       )}
-      {v.sales && mtd !== null && (
+      {tab === 'data' && v.sales && mtd !== null && (
         <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="sm">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center">
             <Text size="caption" weight="semibold" dimColor>
@@ -427,18 +459,13 @@ export function paneView(
       )}
 
       {/* Team channel: the team's Slack channel, read live, and a field for the person's own message */}
-      {(v.chat || v.chatNote) && (
+      {tab === 'chat' && (
         <Box flexDirection="column" gap="xs">
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-            <Text size="caption" weight="semibold" dimColor>
-              TEAM CHANNEL
+          {v.chat && (
+            <Text size="caption" dimColor wrap="truncate-end">
+              {v.chat.channel}
             </Text>
-            {v.chat && (
-              <Text size="caption" dimColor wrap="truncate-end">
-                {v.chat.channel}
-              </Text>
-            )}
-          </Box>
+          )}
           {v.chatNote && (
             <Text size="footnote" dimColor>
               {v.chatNote}
@@ -490,7 +517,7 @@ export function paneView(
       )}
 
       {/* Roadmap Goals */}
-      {v.goals.length > 0 && (
+      {tab === 'data' && v.goals.length > 0 && (
         <Box flexDirection="column" gap="xs">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center">
             <Text size="caption" weight="semibold" dimColor>
@@ -507,7 +534,7 @@ export function paneView(
       )}
 
       {/* Roadmap Decisions */}
-      {decisions.length > 0 && (
+      {tab === 'data' && decisions.length > 0 && (
         <Box flexDirection="column" gap="xs">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center">
             <Text size="caption" weight="semibold" dimColor>
@@ -541,40 +568,20 @@ export function paneView(
       )}
 
       {/* Connected Sources — rounded pill chips */}
-      {v.sources.length > 0 && (
-        <Box flexDirection="column" gap="xs">
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center">
-            <Text size="caption" weight="semibold" dimColor>
-              SOURCES
-            </Text>
-            <Text size="caption" dimColor tabular>
-              {String(v.sources.length)}
-            </Text>
-          </Box>
-          <Box flexDirection="row" flexWrap="wrap" gap="xs" alignItems="center">
-            {shownSources.map(source => (
-              <Box
-                key={`source:${source}`}
-                borderStyle="round"
-                borderDimColor
-                paddingX="xs"
-              >
-                <Text size="caption" dimColor>
-                  {source}
-                </Text>
-              </Box>
-            ))}
-            {hiddenSources > 0 && (
-              <Button key="sources-more" plain dimColor onPress={actions.onToggleAllSources}>
-                <Text size="caption" dimColor>{`+${hiddenSources}`}</Text>
-              </Button>
-            )}
-          </Box>
+      {tab === 'sources' && (
+        <Box flexDirection="row" flexWrap="wrap" gap="xs" alignItems="center">
+          {v.sources.map(source => (
+            <Box key={`source:${source}`} borderStyle="round" borderDimColor paddingX="xs">
+              <Text size="caption" dimColor>
+                {source}
+              </Text>
+            </Box>
+          ))}
         </Box>
       )}
 
       {/* Staff Monthly Coding Work */}
-      {v.card?.work && (v.card.work.threads > 0 || v.card.work.turns > 0) && (
+      {tab === 'data' && v.card?.work && (v.card.work.threads > 0 || v.card.work.turns > 0) && (
         <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="xs">
           <Text size="caption" weight="semibold" dimColor>
             {`WON CODE · ${utcMonthName().toUpperCase()}`}
@@ -599,44 +606,34 @@ export function paneView(
       )}
 
       {/* Team Projects */}
-      {v.status === 'ready' && v.team && (
+      {tab === 'projects' && (
         <Box flexDirection="column" gap="xs">
-          <Button key="projects-toggle" plain onPress={actions.onToggleProjects}>
-            <Text size="caption" weight="semibold" dimColor>
-              {`PROJECTS · ${v.projects.length} ${v.showProjects ? '▾' : '▸'}`}
-            </Text>
-          </Button>
-          {v.showProjects && v.projects.length === 0 && (
+          {v.projects.length === 0 && (
             <Text size="footnote" dimColor>
               No Projects
             </Text>
           )}
-          {v.showProjects &&
-            folders.map(folder => (
-              <Box key={`folder:${folder}`} flexDirection="column" gap={0}>
-                {folder !== '' && (
-                  <Text size="caption" dimColor>
-                    {folder}
-                  </Text>
-                )}
-                {v.projects
-                  .filter(p => (p.folder ?? '') === folder)
-                  .map(p => (
-                    <Button
-                      key={`project:${p.project}`}
-                      plain
-                      onPress={() => actions.onOpenProject(p)}
-                    >
-                      <Text size="footnote" weight="medium">
-                        {p.title}
-                      </Text>{' '}
-                      <Text size="caption" dimColor>
-                        {p.sections.join(', ')}
-                      </Text>
-                    </Button>
-                  ))}
-              </Box>
-            ))}
+          {folders.map(folder => (
+            <Box key={`folder:${folder}`} flexDirection="column" gap={0}>
+              {folder !== '' && (
+                <Text size="caption" dimColor>
+                  {folder}
+                </Text>
+              )}
+              {v.projects
+                .filter(p => (p.folder ?? '') === folder)
+                .map(p => (
+                  <Button key={`project:${p.project}`} plain onPress={() => actions.onOpenProject(p)}>
+                    <Text size="footnote" weight="medium">
+                      {p.title}
+                    </Text>{' '}
+                    <Text size="caption" dimColor>
+                      {p.sections.join(', ')}
+                    </Text>
+                  </Button>
+                ))}
+            </Box>
+          ))}
         </Box>
       )}
     </Box>
