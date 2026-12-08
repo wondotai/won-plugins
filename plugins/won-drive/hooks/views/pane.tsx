@@ -510,7 +510,7 @@ export function paneView(
         </Box>
       </Box>
 
-      {/* Switcher: full-width equal-column Cupertino rail with native primary active pill */}
+      {/* Switcher: full-width equal-column Cupertino segmented rail — active pill fills its exact equal-width cell */}
       {tabs.length > 1 && (
         <Box
           flexDirection="row"
@@ -518,39 +518,46 @@ export function paneView(
           width="100%"
           borderStyle="round"
           borderDimColor
-          paddingX="xs"
+          padding="xs"
+          gap="xs"
         >
-          {tabs.map(name => (
-            <Box
-              key={`tab-cell:${name}`}
-              width={`${Math.floor(100 / tabs.length)}%`}
-              flexGrow={1}
-              flexDirection="row"
-              justifyContent="center"
-              alignItems="center"
-            >
-              {name === tab ? (
-                <Button
-                  key={`tab:${name}`}
-                  variant="primary"
-                  onPress={() => actions.onSelectTab(name)}
-                >
-                  {TAB_LABELS[name]}
-                </Button>
-              ) : (
+          {tabs.map(name => {
+            const isActive = name === tab
+            return (
+              <Box
+                key={`tab-cell:${name}`}
+                width={`${Math.floor(100 / tabs.length)}%`}
+                flexGrow={1}
+                flexDirection="row"
+                justifyContent="center"
+                alignItems="center"
+                paddingY="xs"
+                {...(isActive
+                  ? {
+                      backgroundColor: 'text' as const,
+                      borderStyle: 'round' as const,
+                      borderColor: 'text' as const,
+                    }
+                  : {})}
+              >
                 <Button
                   key={`tab:${name}`}
                   plain
-                  dimColor
+                  dimColor={!isActive}
                   onPress={() => actions.onSelectTab(name)}
                 >
-                  <Text size="caption" weight="medium" dimColor>
+                  <Text
+                    size="caption"
+                    weight={isActive ? 'semibold' : 'medium'}
+                    color={isActive ? 'inverseText' : undefined}
+                    dimColor={!isActive}
+                  >
                     {TAB_LABELS[name]}
                   </Text>
                 </Button>
-              )}
-            </Box>
-          ))}
+              </Box>
+            )
+          })}
         </Box>
       )}
 
