@@ -39,7 +39,7 @@ const TAB_LABELS: Record<DriveTab, string> = {
   projects: 'Projects',
   sources: 'Sources',
 }
-const SHOWN_CHAT = 18
+const SHOWN_CHAT = 4
 
 export type PaneKit = Pick<
   Elements['terminal'],
@@ -97,12 +97,11 @@ export function widgetView(kit: PaneKit, v: DriveView, actions: PaneActions): Re
   const { Box, Text, Button } = kit
   const mtd = v.sales ? monthToDate(v.sales.days) : null
   const rangeLabel = v.sales ? formatDateRange(v.sales.days) : null
-  const accent = teamAccent(v.card?.accent, v.darkMode)
 
   return (
     <Box flexDirection="column" gap="xs" paddingX="sm" paddingY="xs">
       <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-        <Text size="body" weight="semibold" color={accent}>
+        <Text size="body" weight="semibold">
           {v.team ?? 'Won Drive'}
         </Text>
         <Button key="refresh" plain dimColor onPress={actions.onRefresh}>
@@ -179,7 +178,7 @@ export function paneView(
         flexDirection="column"
         gap="xs"
         {...(message.mentionsSelf && !isReply
-          ? { borderStyle: 'round' as const, borderColor: accent ?? ('claude' as const), paddingX: 'sm' as const, paddingY: 'xs' as const }
+          ? { borderStyle: 'round' as const, borderColor: 'claude' as const, paddingX: 'sm' as const, paddingY: 'xs' as const }
           : {})}
       >
         {!grouped && (
@@ -209,7 +208,7 @@ export function paneView(
               {message.author}
             </Text>
             {message.agent && (
-              <Text size="caption" weight="medium" color={accent ?? 'claude'}>
+              <Text size="caption" weight="medium" color="claude">
                 Agent
               </Text>
             )}
@@ -222,7 +221,7 @@ export function paneView(
               </Text>
             )}
             {message.mentionsSelf && (
-              <Text size="caption" weight="medium" color={accent ?? 'claude'}>
+              <Text size="caption" weight="medium" color="claude">
                 Mentioned you
               </Text>
             )}
@@ -273,7 +272,7 @@ export function paneView(
               plain
               onPress={() => actions.onToggleThread(message.at)}
             >
-              <Text size="caption" weight="medium" color={isOpen ? undefined : (accent ?? 'claude')} dimColor={isOpen} tabular>
+              <Text size="caption" weight="medium" color={isOpen ? undefined : 'ide'} dimColor={isOpen} tabular>
                 {isOpen ? 'Hide replies' : repliesLabel}
               </Text>
             </Button>
@@ -350,7 +349,7 @@ export function paneView(
     const rightMeta = goal.target !== null ? monthDay(goal.target) : (goal.owner ?? '')
     const dotColor =
       standing === 'active'
-        ? (accent ?? 'claude')
+        ? 'claude'
         : standing === 'paused'
           ? 'warning'
           : undefined
@@ -503,29 +502,33 @@ export function paneView(
         </Box>
       </Box>
 
-      {/* Switcher: one part of the pane at a time */}
+      {/* Switcher: native active pill with quiet hoverable sibling tabs (adapts cleanly to light, dark, and auto themes) */}
       {tabs.length > 1 && (
-        <Box flexDirection="row" borderStyle="round" borderDimColor>
-          {tabs.map(name => (
-            <Box
-              key={`tab-cell:${name}`}
-              flexGrow={1}
-              flexDirection="row"
-              justifyContent="center"
-              {...(name === tab ? { backgroundColor: 'subtle' as const } : {})}
-            >
+        <Box flexDirection="row" alignItems="center" gap="xs" flexWrap="wrap">
+          {tabs.map(name =>
+            name === tab ? (
               <Button
                 key={`tab:${name}`}
-                plain
-                dimColor={name !== tab}
+                variant="primary"
                 onPress={() => actions.onSelectTab(name)}
               >
-                <Text size="caption" weight={name === tab ? 'semibold' : 'medium'} dimColor={name !== tab}>
-                  {TAB_LABELS[name]}
-                </Text>
+                {TAB_LABELS[name]}
               </Button>
-            </Box>
-          ))}
+            ) : (
+              <Box key={`tab-cell:${name}`} paddingX="xs">
+                <Button
+                  key={`tab:${name}`}
+                  plain
+                  dimColor
+                  onPress={() => actions.onSelectTab(name)}
+                >
+                  <Text size="caption" weight="medium" dimColor>
+                    {TAB_LABELS[name]}
+                  </Text>
+                </Button>
+              </Box>
+            ),
+          )}
         </Box>
       )}
 
@@ -594,7 +597,7 @@ export function paneView(
                   {v.chat.channel}
                 </Text>
                 {v.chat.agentWorking && (
-                  <Text size="caption" weight="medium" color={accent ?? 'claude'}>
+                  <Text size="caption" weight="medium" color="claude">
                     Agent working
                   </Text>
                 )}
@@ -609,8 +612,10 @@ export function paneView(
           )}
           {v.chat && chatMessages.length > SHOWN_CHAT && (
             <Button key="chat-toggle" plain dimColor onPress={actions.onToggleAllChat}>
-              <Text size="caption" dimColor>
-                {v.showAllChat ? 'Fewer' : `${hiddenChat} earlier`}
+              <Text size="caption" color="ide">
+                {v.showAllChat
+                  ? 'Show recent only'
+                  : `Show ${hiddenChat} earlier ${hiddenChat === 1 ? 'message' : 'messages'}`}
               </Text>
             </Button>
           )}

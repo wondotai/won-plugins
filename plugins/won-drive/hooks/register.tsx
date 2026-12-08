@@ -395,9 +395,12 @@ async function readTeamChat(
   }
 }
 
-/** Scrolls the Won Drive pane to its bottom (newest chat message + composer), ignoring unsupported surfaces. */
+/** Scrolls the Won Drive pane to its bottom (newest chat message + composer) after the next render commits. */
 function scrollPaneToEnd($: EngineInterface): void {
   void $.ui.scroll({ to: 'end', in: PANE }).catch(() => {})
+  $.clock.after(60, () => {
+    void $.ui.scroll({ to: 'end', in: PANE }).catch(() => {})
+  })
 }
 
 /** Reads the shown team's channel again and draws it, unless the person picked another team meanwhile. */
@@ -744,6 +747,7 @@ async function loadTeamData(
     })
     showStatus($, ready, options)
     if (ready.chat || ready.chatNote) watchChat($, team)
+    if (ready.paneOpen && shownTab(ready) === 'chat') scrollPaneToEnd($)
   } catch (error) {
     if ((await read($, view)).team === team) {
       await patch($, { status: 'error', error: reason(error) })
