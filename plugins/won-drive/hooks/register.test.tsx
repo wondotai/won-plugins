@@ -815,10 +815,15 @@ test("the pane shows the team's channel, reads it again twice a minute, and send
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /^TEAM CHANNEL$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^#acme-team$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^Morning\. Numbers are in\.$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Markdown', text: /^Morning\. Numbers are in\.$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^Plan\.pdf$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^Read them\.$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^3 earlier replies$/ })).toBeDefined()
+  // A message's replies stay closed until its count is pressed.
+  expect(await ui.find({ type: 'Text', text: /^4 replies$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Markdown', text: /^Read them\.$/ })).toBeUndefined()
+  await ui.press({ key: 'chat-thread:2026-12-07T10:00:00.000Z' })
+  await flushMicrotasks(20)
+  expect(await ui.find({ type: 'Markdown', text: /^Read them\.$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^3 earlier$/ })).toBeDefined()
   expect(calls.filter(call => call.tool === 'read_team_channel')).toHaveLength(1)
   expect(calls.find(call => call.tool === 'read_team_channel')?.args).toEqual({ team: 'Acme' })
 
@@ -827,7 +832,8 @@ test("the pane shows the team's channel, reads it again twice a minute, and send
   await clock.advance(30_000)
   await flushMicrotasks(40)
   expect(calls.filter(call => call.tool === 'read_team_channel')).toHaveLength(2)
-  expect(await ui.find({ type: 'Text', text: /^On it\.$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Markdown', text: /^On it\.$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Markdown', text: /^Read them\.$/ })).toBeDefined()
 
   // What the person typed is sent as they typed it, to the shown team; the field empties and the channel is read again.
   expect(await ui.find({ key: 'chat-input:0' })).toBeDefined()
@@ -894,7 +900,7 @@ test('the pane draws a field only where a message can be sent, and says what a p
   }
 
   // A sign-in that reads several teams reads the channel and has no field.
-  expect(await ui.find({ type: 'Text', text: /^Hello$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Markdown', text: /^Hello$/ })).toBeDefined()
   expect(await ui.find({ type: 'Input' })).toBeUndefined()
 
   // A person who has not connected Slack on Drive is told where to.

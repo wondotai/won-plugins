@@ -112,7 +112,7 @@ const EMPTY: DriveView = {
 
 // Bump `shape` whenever DriveView fields change so old persisted state resets cleanly.
 const view = atom({ plugin: 'won-drive', key: 'view' } as const, EMPTY, {
-  shape: 'view-9',
+  shape: 'view-10',
 })
 
 function patch($: EngineInterface, fields: Partial<DriveView>): Promise<DriveView> {
@@ -456,6 +456,7 @@ async function loadTeamData(
     chatError: undefined,
     chatSending: false,
     showAllChat: false,
+    expandedChatAt: undefined,
   })
   showStatus($, updated, options)
   chatWatch?.cancel()
@@ -891,6 +892,7 @@ export const register: Register = (on, rawOptions) => {
       Select: table.Select,
       Link: table.Link,
       Input: table.Input,
+      Markdown: table.Markdown,
       // `ui.resolve` fills omitted elements with fragment stubs; only pass Svg on surfaces that draw it.
       ...(e.surface !== 'terminal' && 'Svg' in table ? { Svg: table.Svg } : {}),
     }
@@ -919,6 +921,12 @@ export const register: Register = (on, rawOptions) => {
       },
       onToggleAllChat: async () => {
         await update($, view, now => ({ ...now, showAllChat: !now.showAllChat }))
+      },
+      onToggleThread: async (at: string) => {
+        await update($, view, now => ({
+          ...now,
+          expandedChatAt: now.expandedChatAt === at ? undefined : at,
+        }))
       },
       onSendChat: (typed: string) => sendChat($, typed),
       onAddToThread: async (text: string) => {

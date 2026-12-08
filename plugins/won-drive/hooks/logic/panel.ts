@@ -256,7 +256,15 @@ export function readActivity(answer: unknown): TeamActivity[] {
 
 const MAX_CHAT = 30
 const MAX_CHAT_REPLIES = 5
-const MAX_CHAT_TEXT = 600
+const MAX_CHAT_TEXT = 2_000
+
+/** A long message ends at the end of a line, so a table is never cut inside a row. */
+function cutChat(body: string): string {
+  if (body.length <= MAX_CHAT_TEXT) return body
+  const head = body.slice(0, MAX_CHAT_TEXT)
+  const line = head.lastIndexOf('\n')
+  return line > MAX_CHAT_TEXT / 2 ? `${head.slice(0, line).trimEnd()}\n\n…` : `${head}…`
+}
 
 function chatMessage(value: unknown, depth: number): ChatMessage[] {
   if (!isRecord(value)) return []
@@ -277,7 +285,7 @@ function chatMessage(value: unknown, depth: number): ChatMessage[] {
       at,
       author,
       agent: value.agent === true,
-      text: body.length > MAX_CHAT_TEXT ? `${body.slice(0, MAX_CHAT_TEXT)}…` : body,
+      text: cutChat(body),
       files,
       replies: Math.max(count(value.replies) ?? 0, thread.length),
       thread,

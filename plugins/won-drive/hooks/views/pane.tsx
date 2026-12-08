@@ -29,7 +29,7 @@ const SHOWN_CHAT = 6
 
 export type PaneKit = Pick<
   Elements['terminal'],
-  'Box' | 'Text' | 'Button' | 'Select' | 'Link' | 'Input'
+  'Box' | 'Text' | 'Button' | 'Select' | 'Link' | 'Input' | 'Markdown'
 > & {
   Svg?: Elements['desktop']['Svg']
 }
@@ -44,6 +44,7 @@ export type PaneActions = {
   onAddToThread: (text: string) => void | Promise<void>
   onOpenProject: (project: Project) => void | Promise<void>
   onToggleAllChat: () => void | Promise<void>
+  onToggleThread: (at: string) => void | Promise<void>
   onSendChat: (typed: string) => void | Promise<void>
 }
 
@@ -130,7 +131,7 @@ export function paneView(
   actions: PaneActions,
   facts: PaneFacts,
 ): RenderElement {
-  const { Box, Text, Button, Select, Link, Input, Svg } = kit
+  const { Box, Text, Button, Select, Link, Input, Markdown, Svg } = kit
   const accent = v.card?.accent?.light ?? v.card?.accent?.night
   const sparkStroke = v.card?.accent?.night ?? v.card?.accent?.light ?? '#6366f1'
   const today = todayUtc()
@@ -145,31 +146,48 @@ export function paneView(
   const now = Date.now()
 
   const renderMessage = (message: ChatMessage, key: string, isReply: boolean): RenderElement => {
+    const isOpen = !isReply && v.expandedChatAt === message.at
     const unshown = message.replies - message.thread.length
+    const replies = `${message.replies} ${message.replies === 1 ? 'reply' : 'replies'}`
     return (
       <Box key={key} flexDirection="column" gap={0} {...(isReply ? { paddingLeft: 'sm' as const } : {})}>
         <Box flexDirection="row" alignItems="center" gap="xs">
-          <Text size="caption" weight="semibold" color={message.agent ? accent : undefined}>
+          <Text size="caption" weight="semibold">
             {message.author}
           </Text>
           <Text size="caption" dimColor tabular>
             {chatTime(message.at, now)}
           </Text>
         </Box>
-        {message.text !== '' && <Text size="footnote">{message.text}</Text>}
+        {message.text !== '' && <Markdown text={message.text} />}
         {message.files.length > 0 && (
           <Text size="caption" dimColor>
             {message.files.join(', ')}
           </Text>
         )}
-        {!isReply && unshown > 0 && (
+        {!isReply && message.thread.length > 0 && (
+          <Button
+            key={`chat-thread:${message.at}`}
+            plain
+            dimColor
+            onPress={() => actions.onToggleThread(message.at)}
+          >
+            <Text size="caption" dimColor tabular>
+              {replies}
+            </Text>
+          </Button>
+        )}
+        {!isReply && message.thread.length === 0 && message.replies > 0 && (
           <Text size="caption" dimColor tabular>
-            {message.thread.length === 0
-              ? `${unshown} ${unshown === 1 ? 'reply' : 'replies'}`
-              : `${unshown} earlier ${unshown === 1 ? 'reply' : 'replies'}`}
+            {replies}
           </Text>
         )}
-        {message.thread.map((reply, index) => renderMessage(reply, `${key}:reply:${index}`, true))}
+        {isOpen && unshown > 0 && (
+          <Text size="caption" dimColor tabular>
+            {`${unshown} earlier`}
+          </Text>
+        )}
+        {isOpen && message.thread.map((reply, index) => renderMessage(reply, `${key}:reply:${index}`, true))}
       </Box>
     )
   }

@@ -167,6 +167,8 @@ export type DriveView = {
   chatSent?: number
   /** Whether every loaded message is shown in the pane. */
   showAllChat?: boolean
+  /** The message whose replies are shown in the pane, by the time it was written. */
+  expandedChatAt?: string
 }
 
 declare module 'claude-code' {
