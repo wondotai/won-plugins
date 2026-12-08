@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PluginOptions, Register } from 'claude-code'
 
-import type { ChatMessage, DriveTab, DriveView, Project, TeamCard, TeamChat, TeamRepositoryEntry } from '../types'
+import type { DriveTab, DriveView, Project, TeamCard, TeamChat, TeamRepositoryEntry } from '../types'
 import {
   ROADMAP_ACTIVITY,
   ROADMAP_GOALS,
@@ -11,7 +11,6 @@ import {
   STORE_DAYS_QUERY,
   STORE_READ,
   STORE_SOURCE,
-  chatAskPrompt,
   findShopifySource,
   knownChatThreads,
   mergeChatThreads,
@@ -44,6 +43,9 @@ const TEAMS_URL = `${DRIVE_ORIGIN}/api/connected-apps/teams`
 const TEAM_CARD_URL = `${TEAMS_URL}/card`
 const TEAM_IMAGE_URL = `${TEAMS_URL}/image`
 const USAGE_URL = `${DRIVE_ORIGIN}/api/connected-apps/usage`
+const PANEL_AUTH_START_URL = `${DRIVE_ORIGIN}/api/connected-apps/panel-auth/start`
+const PANEL_AUTH_POLL_URL = `${DRIVE_ORIGIN}/api/connected-apps/panel-auth/poll`
+const PANEL_CHANNEL_POST_URL = `${DRIVE_ORIGIN}/api/connected-apps/channel/post`
 
 const MAX_LOGO_B64 = 25_000
 const MAX_AVATAR_B64 = 48_000
@@ -52,6 +54,8 @@ const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
 const PANE = 'won-drive'
 const TITLE = 'Won Drive'
 const TEAM_KEY = 'team'
+const PANEL_TOKEN_KEY = 'panel_chat_token'
+const PANEL_AUTH_POLL_MS = 2_000
 
 // Reuse an existing Claude.ai Won Drive connector before connecting our bundled server
 // so we never duplicate MCP tool schemas in context.
@@ -115,7 +119,7 @@ const EMPTY: DriveView = {
 
 // Bump `shape` whenever DriveView fields change so old persisted state resets cleanly.
 const view = atom({ plugin: 'won-drive', key: 'view' } as const, EMPTY, {
-  shape: 'view-12',
+  shape: 'view-13',
 })
 
 function patch($: EngineInterface, fields: Partial<DriveView>): Promise<DriveView> {
@@ -449,15 +453,147 @@ function watchChat($: EngineInterface, team: string): void {
   chatWatch = watch
 }
 
+function isDarkThemeValue(value: unknown): boolean {
+  return !(typeof value === 'string' && value.toLowerCase().startsWith('light'))
+}
+
+async function readDarkMode($: EngineInterface): Promise<boolean> {
+  try {
+    const rows = await $.config.list()
+    const theme = rows.find(row => row.key === 'theme')
+    return theme ? isDarkThemeValue(theme.value) : true
+  } catch {
+    return true
+  }
+}
+
+async function readPanelChatToken($: EngineInterface): Promise<string | null> {
+  const saved = await $.store.get(PANEL_TOKEN_KEY).catch(() => undefined)
+  return typeof saved === 'string' && /^[A-Za-z0-9_-]{43}$/.test(saved) ? saved : null
+}
+
+let panelAuthWatch: { cancel: () => void } | undefined
+
+function cancelPanelChatAuth($: EngineInterface): Promise<DriveView> {
+  panelAuthWatch?.cancel()
+  panelAuthWatch = undefined
+  return patch($, { panelAuthUrl: undefined, panelAuthError: undefined })
+}
+
+/** Starts browser approval for a plugin-isolated human chat token (stored only in `$.store`, never exposed to LLMs). */
+async function startPanelChatAuth($: EngineInterface): Promise<void> {
+  panelAuthWatch?.cancel()
+  panelAuthWatch = undefined
+  await patch($, { panelAuthError: undefined })
+  try {
+    const res = await $.http.fetch(PANEL_AUTH_START_URL, { method: 'POST' })
+    const data = JSON.parse(res.text) as { verifyUrl?: unknown; pollToken?: unknown; error?: unknown }
+    if (!res.ok || typeof data.verifyUrl !== 'string' || typeof data.pollToken !== 'string') {
+      await patch($, { panelAuthError: typeof data.error === 'string' ? data.error : 'Could not start panel sign-in.' })
+      return
+    }
+    if (!data.verifyUrl.startsWith(`${DRIVE_ORIGIN}/oauth/panel?`)) {
+      await patch($, { panelAuthError: 'Unexpected approval URL from Drive.' })
+      return
+    }
+    const pollToken = data.pollToken
+    await patch($, { panelAuthUrl: data.verifyUrl, panelAuthError: undefined })
+
+    let polling = false
+    let attempts = 0
+    const watch = $.clock.every(PANEL_AUTH_POLL_MS, () => {
+      if (polling) return
+      polling = true
+      attempts += 1
+      void (async () => {
+        if (attempts > 300) {
+          watch.cancel()
+          await patch($, { panelAuthUrl: undefined, panelAuthError: 'Approval timed out. Click Enable chat to try again.' })
+          return
+        }
+        const pollRes = await $.http.fetch(PANEL_AUTH_POLL_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ pollToken }),
+        })
+        const pollData = JSON.parse(pollRes.text) as { status?: unknown; token?: unknown; error?: unknown }
+        if (pollData.status === 'approved' && typeof pollData.token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(pollData.token)) {
+          watch.cancel()
+          panelAuthWatch = undefined
+          await $.store.set(PANEL_TOKEN_KEY, pollData.token)
+          await patch($, { panelChatReady: true, panelAuthUrl: undefined, panelAuthError: undefined })
+          scrollPaneToEnd($)
+          return
+        }
+        if (pollData.status === 'expired' || pollData.status === 'full' || pollRes.status >= 400) {
+          watch.cancel()
+          panelAuthWatch = undefined
+          await patch($, {
+            panelAuthUrl: undefined,
+            panelAuthError:
+              typeof pollData.error === 'string'
+                ? pollData.error
+                : 'Sign-in link expired. Click Enable chat to try again.',
+          })
+        }
+      })()
+        .catch(() => undefined)
+        .finally(() => {
+          polling = false
+        })
+    })
+    panelAuthWatch = watch
+  } catch (error) {
+    await patch($, { panelAuthError: reason(error) })
+  }
+}
+
 /** Sends what the person typed in the pane to the shown team's channel, then reads the channel again. */
 async function sendChat($: EngineInterface, typed: string): Promise<void> {
   const body = typed.trim()
   const shown = await read($, view)
   const team = shown.team
-  if (body === '' || !team || shown.chatSending || !shown.chat?.sends || !shown.chat.writes) return
+  const viaMcp = Boolean(shown.chat?.sends && shown.chat.writes)
+  const viaPanel = Boolean(!viaMcp && shown.chat?.writes && shown.panelChatReady)
+  if (body === '' || !team || shown.chatSending || (!viaMcp && !viaPanel)) return
   await patch($, { chatSending: true, chatError: undefined })
   try {
-    await callMcp($, SEND_TOOL, { team, text: body })
+    if (viaMcp) {
+      await callMcp($, SEND_TOOL, { team, text: body })
+    } else {
+      const token = await readPanelChatToken($)
+      if (!token) {
+        await patch($, { panelChatReady: false, chatError: 'Enable chat in the panel to send messages.' })
+        return
+      }
+      const res = await $.http.fetch(PANEL_CHANNEL_POST_URL, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ team, text: body }),
+      })
+      if (res.status === 401) {
+        await $.store.set(PANEL_TOKEN_KEY, '')
+        await patch($, {
+          panelChatReady: false,
+          chatError: 'Panel chat sign-in expired. Click Enable chat to reconnect.',
+        })
+        return
+      }
+      if (!res.ok) {
+        let message = 'Could not send message.'
+        try {
+          const err = JSON.parse(res.text) as { error?: unknown }
+          if (typeof err.error === 'string' && err.error.trim() !== '') message = err.error
+        } catch {
+          // ignore non-JSON body
+        }
+        await patch($, { chatError: message })
+        return
+      }
+    }
     await update($, view, now => ({ ...now, chatSent: (now.chatSent ?? 0) + 1 }))
     await refreshChat($, team, { scroll: true })
   } catch (error) {
@@ -811,8 +947,15 @@ export const register: Register = (on, rawOptions) => {
       : { deny: `${$.plugin.name}: its check of this call failed, so the call was refused.` },
   )
 
+  on('config.set', { key: 'theme' }, async ($, e, next) => {
+    await patch($, { darkMode: isDarkThemeValue((e as { value?: unknown }).value) })
+    return next(e)
+  }).catch(($, e, next) => (next.called ? undefined : next(e)))
+
   on('session.start', async ($, e, next) => {
-    await Promise.all([
+    const [darkMode, panelToken] = await Promise.all([
+      readDarkMode($),
+      readPanelChatToken($),
       $.command.register({
         name: 'drive',
         description: 'Open your Won Drive team panel',
@@ -823,6 +966,7 @@ export const register: Register = (on, rawOptions) => {
         argumentHint: '[what to build or edit]',
       }),
     ])
+    await patch($, { darkMode, panelChatReady: panelToken !== null })
 
     // Non-blocking auto-open on launch (single-team accounts and matched repos).
     if (options.panel === 'auto') {
@@ -974,13 +1118,9 @@ export const register: Register = (on, rawOptions) => {
           }
         }
       },
-      onAskAboutChat: async (message: ChatMessage) => {
-        const current = await read($, view)
-        if (!current.team) return
-        await $.prompt.fill({
-          text: chatAskPrompt(current.team, current.chat?.channel ?? 'Team channel', message),
-          mode: 'insert',
-        })
+      onEnablePanelChat: () => startPanelChatAuth($),
+      onCancelPanelChat: async () => {
+        await cancelPanelChatAuth($)
       },
       onSendChat: (typed: string) => sendChat($, typed),
       onAddToThread: async (text: string) => {

@@ -150,6 +150,8 @@ export type DriveView = {
   error?: string
   teams: string[]
   team?: string
+  /** Whether the active Claude theme is dark (`false` for light themes; defaults dark when unset). */
+  darkMode?: boolean
   /** Whether the Drive team panel pane is currently open. */
   paneOpen: boolean
   /** While true, the model's Drive calls reach `team` alone. */
@@ -196,6 +198,12 @@ export type DriveView = {
   showAllChat?: boolean
   /** The message whose replies are shown in the pane, by the time it was written. */
   expandedChatAt?: string
+  /** True when this panel holds a plugin-isolated human chat send token in `$.store`. */
+  panelChatReady?: boolean
+  /** Browser approval URL while enabling human-only panel chat sending. */
+  panelAuthUrl?: string
+  /** Error while enabling panel chat sending. */
+  panelAuthError?: string
 }
 
 declare module 'claude-code' {

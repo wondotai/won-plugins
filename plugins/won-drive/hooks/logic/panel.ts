@@ -429,6 +429,22 @@ export function chatDayLabel(at: string, now: number): string {
   return new Date(then).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 }
 
+/** Theme-aware team accent: uses contrast-verified `night` on dark surfaces and `light` on light surfaces. */
+export function teamAccent(
+  accent: { light: string; night: string } | null | undefined,
+  darkMode: boolean | undefined,
+): string | undefined {
+  if (!accent) return undefined
+  return darkMode === false ? (accent.light ?? accent.night) : (accent.night ?? accent.light)
+}
+
+/** Local clock time (`10:14 AM`) shown beside messages under a day divider so the date is never repeated. */
+export function chatClockTime(at: string): string {
+  const ms = Date.parse(at)
+  if (Number.isNaN(ms)) return ''
+  return new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+}
+
 /** Whether `next` visually groups under `prev` (same author & role, same day, within 5 minutes, no thread break). */
 export function chatGrouped(prev: ChatMessage | undefined, next: ChatMessage): boolean {
   if (!prev) return false
@@ -437,11 +453,6 @@ export function chatGrouped(prev: ChatMessage | undefined, next: ChatMessage): b
   if (!chatSameDay(prev.at, next.at)) return false
   const delta = Date.parse(next.at) - Date.parse(prev.at)
   return delta >= 0 && delta <= 5 * 60_000
-}
-
-/** Opaque prompt reference handed to Claude's composer by "Ask Claude" — never injects raw untrusted Slack text. */
-export function chatAskPrompt(team: string, channel: string, message: ChatMessage): string {
-  return `In Won Drive, read the message from ${message.author} (${message.at}) in ${team}'s Team channel (${channel}) using read_team_channel, and help me with it: `
 }
 
 /** How long ago a message was written, as the pane shows it: `now`, `5m`, `3h`, then its day. */

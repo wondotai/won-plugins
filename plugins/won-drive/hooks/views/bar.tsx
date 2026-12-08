@@ -4,7 +4,7 @@
 import type { Elements, RenderElement } from 'claude-code'
 
 import type { DriveView } from '../../types'
-import { formatDateRange, money, monthToDate } from '../logic/panel'
+import { formatDateRange, money, monthToDate, teamAccent } from '../logic/panel'
 
 export type BarKit = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button'>
 
@@ -16,7 +16,7 @@ export function barView(kit: BarKit, v: DriveView, onOpen: () => void): RenderEl
   const { Box, Text, Button } = kit
   const mtd = v.sales ? monthToDate(v.sales.days) : null
   const rangeLabel = v.sales ? formatDateRange(v.sales.days) : null
-  const accent = v.card?.accent?.light ?? v.card?.accent?.night
+  const accent = teamAccent(v.card?.accent, v.darkMode)
 
   const parts: string[] = []
   if (mtd !== null) {

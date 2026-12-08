@@ -7,6 +7,7 @@ import type { ChatMessage, DriveGoalStanding, DriveTab, DriveView, Project, Team
 import {
   accentBarSvg,
   avatarSvg,
+  chatClockTime,
   chatDayLabel,
   chatGrouped,
   chatSameDay,
@@ -23,6 +24,7 @@ import {
   monthToDate,
   personBadgeSvg,
   sparklineSvg,
+  teamAccent,
   textSparkline,
   whole,
   paneTabs,
@@ -56,7 +58,8 @@ export type PaneActions = {
   onOpenProject: (project: Project) => void | Promise<void>
   onToggleAllChat: () => void | Promise<void>
   onToggleThread: (at: string) => void | Promise<void>
-  onAskAboutChat: (message: ChatMessage) => void | Promise<void>
+  onEnablePanelChat: () => void | Promise<void>
+  onCancelPanelChat: () => void | Promise<void>
   onSendChat: (typed: string) => void | Promise<void>
 }
 
@@ -94,7 +97,7 @@ export function widgetView(kit: PaneKit, v: DriveView, actions: PaneActions): Re
   const { Box, Text, Button } = kit
   const mtd = v.sales ? monthToDate(v.sales.days) : null
   const rangeLabel = v.sales ? formatDateRange(v.sales.days) : null
-  const accent = v.card?.accent?.light ?? v.card?.accent?.night
+  const accent = teamAccent(v.card?.accent, v.darkMode)
 
   return (
     <Box flexDirection="column" gap="xs" paddingX="sm" paddingY="xs">
@@ -144,8 +147,8 @@ export function paneView(
   facts: PaneFacts,
 ): RenderElement {
   const { Box, Text, Button, Select, Link, Input, Markdown, Svg } = kit
-  const accent = v.card?.accent?.light ?? v.card?.accent?.night
-  const sparkStroke = v.card?.accent?.night ?? v.card?.accent?.light ?? '#6366f1'
+  const accent = teamAccent(v.card?.accent, v.darkMode)
+  const sparkStroke = accent ?? '#818cf8'
   const today = todayUtc()
   const decisions = v.activity.filter(entry => entry.kind === 'Decision')
   const shownDecisions = v.showAllDecisions ? decisions : decisions.slice(0, SHOWN_DECISIONS)
@@ -155,6 +158,7 @@ export function paneView(
   const chatMessages = v.chat?.messages ?? []
   const hiddenChat = v.showAllChat ? 0 : Math.max(0, chatMessages.length - SHOWN_CHAT)
   const shownChat = hiddenChat > 0 ? chatMessages.slice(-SHOWN_CHAT) : chatMessages
+  const canSendChat = Boolean(v.chat && v.chat.writes && (v.chat.sends || v.panelChatReady))
   const now = Date.now()
 
   const renderMessage = (
@@ -166,112 +170,74 @@ export function paneView(
     const isOpen = !isReply && v.expandedChatAt === message.at
     const unshown = message.replies - message.thread.length
     const repliesLabel = `${message.replies} ${message.replies === 1 ? 'reply' : 'replies'}`
-    const threadMeta = [
-      message.repliers && message.repliers.length > 0 ? message.repliers.join(', ') : '',
-      message.lastReplyAt ? chatTime(message.lastReplyAt, now) : '',
-    ]
-      .filter(Boolean)
-      .join(' · ')
     const badgeSize = isReply ? 16 : 18
-    const authorColor = message.agent ? (accent ?? 'claude') : undefined
+    const clock = chatClockTime(message.at) || chatTime(message.at, now)
 
     return (
       <Box
         key={key}
         flexDirection="column"
-        gap={0}
+        gap="xs"
         {...(message.mentionsSelf && !isReply
-          ? { borderStyle: 'round' as const, borderColor: accent ?? ('claude' as const), paddingX: 'xs' as const }
+          ? { borderStyle: 'round' as const, borderColor: accent ?? ('claude' as const), paddingX: 'sm' as const, paddingY: 'xs' as const }
           : {})}
       >
         {!grouped && (
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="xs">
-            <Box flexDirection="row" alignItems="center" gap="xs">
-              {message.agent ? (
-                Svg ? (
-                  <Svg
-                    source={
-                      v.agentAvatarDataUrl
-                        ? avatarSvg(v.agentAvatarDataUrl, badgeSize)
-                        : monogramSvg(message.author, accent ?? '#18181b', badgeSize)
-                    }
-                    alt={message.author}
-                    width={badgeSize}
-                    height={badgeSize}
-                  />
-                ) : (
-                  <Text size="caption" color={authorColor}>
-                    ◆
-                  </Text>
-                )
-              ) : Svg ? (
+          <Box flexDirection="row" alignItems="center" gap="xs">
+            {message.agent ? (
+              Svg ? (
                 <Svg
-                  source={personBadgeSvg(message.author, badgeSize)}
+                  source={
+                    v.agentAvatarDataUrl
+                      ? avatarSvg(v.agentAvatarDataUrl, badgeSize)
+                      : monogramSvg(message.author, accent ?? '#18181b', badgeSize)
+                  }
                   alt={message.author}
                   width={badgeSize}
                   height={badgeSize}
                 />
-              ) : null}
-              <Text size="caption" weight="semibold" color={authorColor}>
-                {message.author}
+              ) : null
+            ) : Svg ? (
+              <Svg
+                source={personBadgeSvg(message.author, badgeSize)}
+                alt={message.author}
+                width={badgeSize}
+                height={badgeSize}
+              />
+            ) : null}
+            <Text size="caption" weight="semibold">
+              {message.author}
+            </Text>
+            {message.agent && (
+              <Text size="caption" weight="medium" color={accent ?? 'claude'}>
+                Agent
               </Text>
-              {message.agent && (
-                <Text size="caption" dimColor>
-                  Agent
-                </Text>
-              )}
-              <Text size="caption" dimColor tabular>
-                {chatTime(message.at, now)}
+            )}
+            <Text size="caption" dimColor tabular>
+              {clock}
+            </Text>
+            {message.edited && (
+              <Text size="caption" dimColor>
+                (edited)
               </Text>
-              {message.edited && (
-                <Text size="caption" dimColor>
-                  (edited)
-                </Text>
-              )}
-              {message.mentionsSelf && (
-                <Text size="caption" weight="semibold" color={accent ?? 'claude'}>
-                  · mentioned you
-                </Text>
-              )}
-            </Box>
-            {!isReply && (
-              <Button
-                key={`chat-ask:${message.at}`}
-                plain
-                dimColor
-                onPress={() => actions.onAskAboutChat(message)}
-              >
-                <Text size="caption" dimColor>
-                  Ask Claude
-                </Text>
-              </Button>
+            )}
+            {message.mentionsSelf && (
+              <Text size="caption" weight="medium" color={accent ?? 'claude'}>
+                Mentioned you
+              </Text>
             )}
           </Box>
         )}
 
-        <Box flexDirection="column" gap={0} {...(grouped ? { paddingLeft: 'sm' as const } : {})}>
+        <Box flexDirection="column" gap="xs" {...(grouped ? { paddingLeft: 'sm' as const } : {})}>
           {message.text !== '' && <Markdown text={message.text} />}
-          {grouped && (message.edited || !isReply) && (
-            <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="xs">
-              <Text size="caption" dimColor tabular>
-                {`${chatTime(message.at, now)}${message.edited ? ' · (edited)' : ''}`}
-              </Text>
-              {!isReply && (
-                <Button
-                  key={`chat-ask:${message.at}`}
-                  plain
-                  dimColor
-                  onPress={() => actions.onAskAboutChat(message)}
-                >
-                  <Text size="caption" dimColor>
-                    Ask Claude
-                  </Text>
-                </Button>
-              )}
-            </Box>
+          {grouped && message.edited && (
+            <Text size="caption" dimColor>
+              (edited)
+            </Text>
           )}
           {message.links && message.links.length > 0 && (
-            <Box flexDirection="row" flexWrap="wrap" gap="xs">
+            <Box flexDirection="row" flexWrap="wrap" gap="sm">
               {message.links.map((link, index) => {
                 const linkHost = displayHost(link.href)
                 const label =
@@ -292,7 +258,7 @@ export function paneView(
                   paddingX="xs"
                 >
                   <Text size="caption" dimColor>
-                    {`📎 ${file}`}
+                    {file}
                   </Text>
                 </Box>
               ))}
@@ -301,24 +267,33 @@ export function paneView(
         </Box>
 
         {!isReply && message.replies > 0 && (
-          <Button
-            key={`chat-thread:${message.at}`}
-            plain
-            dimColor
-            onPress={() => actions.onToggleThread(message.at)}
-          >
-            <Text size="caption" color={isOpen ? undefined : accent} dimColor={isOpen} tabular>
-              {isOpen
-                ? 'Hide replies'
-                : `↳ ${repliesLabel}${threadMeta ? ` · ${threadMeta}` : ''}`}
-            </Text>
-          </Button>
+          <Box flexDirection="row" alignItems="center" gap="sm">
+            <Button
+              key={`chat-thread:${message.at}`}
+              plain
+              onPress={() => actions.onToggleThread(message.at)}
+            >
+              <Text size="caption" weight="medium" color={isOpen ? undefined : (accent ?? 'claude')} dimColor={isOpen} tabular>
+                {isOpen ? 'Hide replies' : repliesLabel}
+              </Text>
+            </Button>
+            {!isOpen && message.repliers && message.repliers.length > 0 && (
+              <Text size="caption" dimColor>
+                {message.repliers.join(', ')}
+              </Text>
+            )}
+            {!isOpen && message.lastReplyAt && (
+              <Text size="caption" dimColor tabular>
+                {chatTime(message.lastReplyAt, now)}
+              </Text>
+            )}
+          </Box>
         )}
 
         {isOpen && (
           <Box
             flexDirection="column"
-            gap="xs"
+            gap="sm"
             borderStyle="round"
             borderDimColor
             paddingX="sm"
@@ -342,9 +317,7 @@ export function paneView(
                 chatGrouped(message.thread[index - 1], reply),
               ),
             )}
-            {v.chat?.slackUrl && (
-              <Link href={v.chat.slackUrl} label="Reply in Slack ↗" />
-            )}
+            {v.chat?.slackUrl && <Link href={v.chat.slackUrl} label="Reply in Slack" />}
           </Box>
         )}
       </Box>
@@ -573,7 +546,7 @@ export function paneView(
       {tab === 'data' && !v.sales && v.salesError && (
         <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="xs">
           <Text size="caption" weight="semibold" dimColor>
-            SHOPIFY
+            Shopify
           </Text>
           <Text size="footnote" dimColor>
             {v.salesError}
@@ -584,7 +557,7 @@ export function paneView(
         <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="sm">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center">
             <Text size="caption" weight="semibold" dimColor>
-              {v.sales.source.toUpperCase()}
+              {v.sales.source}
             </Text>
             <Text size="caption" dimColor tabular>
               {salesRange}
@@ -611,22 +584,22 @@ export function paneView(
         </Box>
       )}
 
-      {/* Team channel: the team's Slack channel, read live, and a field for the person's own message */}
+      {/* Team channel: the team's Slack channel, read live, and a composer for the person's own message */}
       {tab === 'chat' && (
-        <Box flexDirection="column" gap="sm">
+        <Box flexDirection="column" gap="md">
           {v.chat && (
             <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-              <Box flexDirection="row" alignItems="center" gap="xs">
-                <Text size="caption" weight="semibold" dimColor wrap="truncate-end">
+              <Box flexDirection="row" alignItems="center" gap="sm">
+                <Text size="footnote" weight="semibold" wrap="truncate-end">
                   {v.chat.channel}
                 </Text>
                 {v.chat.agentWorking && (
-                  <Text size="caption" color={accent ?? 'claude'}>
-                    ● Agent working…
+                  <Text size="caption" weight="medium" color={accent ?? 'claude'}>
+                    Agent working
                   </Text>
                 )}
               </Box>
-              {v.chat.slackUrl && <Link href={v.chat.slackUrl} label="Open in Slack ↗" />}
+              {v.chat.slackUrl && <Link href={v.chat.slackUrl} label="Open in Slack" />}
             </Box>
           )}
           {v.chatNote && (
@@ -647,7 +620,7 @@ export function paneView(
             </Text>
           )}
           {shownChat.length > 0 && (
-            <Box flexDirection="column" gap="xs">
+            <Box flexDirection="column" gap="md">
               {shownChat.map((message, index) => {
                 const prev = shownChat[index - 1]
                 const showDay = !prev || !chatSameDay(prev.at, message.at)
@@ -655,9 +628,11 @@ export function paneView(
                 return (
                   <Box key={`chat-wrap:${message.at}:${index}`} flexDirection="column" gap="xs">
                     {showDay && (
-                      <Text size="caption" dimColor>
-                        {chatDayLabel(message.at, now)}
-                      </Text>
+                      <Box paddingTop={index > 0 ? 'xs' : undefined}>
+                        <Text size="caption" weight="medium" dimColor>
+                          {chatDayLabel(message.at, now)}
+                        </Text>
+                      </Box>
                     )}
                     {renderMessage(message, `chat:${message.at}:${index}`, false, grouped)}
                   </Box>
@@ -665,7 +640,7 @@ export function paneView(
               })}
             </Box>
           )}
-          {v.chat?.sends && v.chat.writes && (
+          {canSendChat && v.chat && (
             <Input
               key={`chat-input:${v.chatSent ?? 0}`}
               placeholder={`Message ${v.chat.channel}`}
@@ -674,14 +649,43 @@ export function paneView(
               onSubmit={actions.onSendChat}
             />
           )}
-          {v.chat?.sends && !v.chat.writes && (
+          {v.chat && v.chat.writes && !v.chat.sends && !v.panelChatReady && (
+            <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="xs">
+              {v.panelAuthUrl ? (
+                <>
+                  <Text size="footnote">Approve panel chat in your browser, then return here.</Text>
+                  <Box flexDirection="row" alignItems="center" gap="sm">
+                    <Link href={v.panelAuthUrl} label="Approve in Drive" />
+                    <Button key="panel-auth-cancel" plain dimColor onPress={actions.onCancelPanelChat}>
+                      <Text size="caption" dimColor>
+                        Cancel
+                      </Text>
+                    </Button>
+                  </Box>
+                </>
+              ) : (
+                <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+                  <Text size="footnote" dimColor>
+                    Enable chat to send messages from this panel.
+                  </Text>
+                  <Button key="panel-auth-start" variant="primary" onPress={actions.onEnablePanelChat}>
+                    Enable chat
+                  </Button>
+                </Box>
+              )}
+              {v.panelAuthError && (
+                <Text size="caption" color="error">
+                  {v.panelAuthError}
+                </Text>
+              )}
+            </Box>
+          )}
+          {v.chat && !v.chat.writes && (
             <Box flexDirection="column" gap="xs">
               <Text size="footnote" dimColor>
                 {facts.connectSlack}
               </Text>
-              {v.chat.connectUrl && (
-                <Link href={v.chat.connectUrl} label="Connect Slack in Drive ↗" />
-              )}
+              {v.chat.connectUrl && <Link href={v.chat.connectUrl} label="Connect Slack" />}
             </Box>
           )}
           {v.chatSending && (
@@ -702,7 +706,7 @@ export function paneView(
         <Box flexDirection="column" gap="xs">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center">
             <Text size="caption" weight="semibold" dimColor>
-              GOALS
+              Goals
             </Text>
             <Text size="caption" dimColor tabular>
               {String(v.goals.length)}
@@ -719,7 +723,7 @@ export function paneView(
         <Box flexDirection="column" gap="xs">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center">
             <Text size="caption" weight="semibold" dimColor>
-              DECISIONS
+              Decisions
             </Text>
             {decisions.length > SHOWN_DECISIONS ? (
               <Button key="decisions-toggle" plain dimColor onPress={actions.onToggleAllDecisions}>
@@ -764,9 +768,14 @@ export function paneView(
       {/* Staff Monthly Coding Work */}
       {tab === 'data' && v.card?.work && (v.card.work.threads > 0 || v.card.work.turns > 0) && (
         <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="xs">
-          <Text size="caption" weight="semibold" dimColor>
-            {`WON CODE · ${utcMonthName().toUpperCase()}`}
-          </Text>
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+            <Text size="caption" weight="semibold" dimColor>
+              Won Code
+            </Text>
+            <Text size="caption" dimColor>
+              {utcMonthName()}
+            </Text>
+          </Box>
           <Box flexDirection="row" justifyContent="space-between">
             <Text size="footnote" dimColor>
               Threads
