@@ -28,6 +28,7 @@ import {
 const SHOWN_DECISIONS = 3
 const TAB_LABELS: Record<DriveTab, string> = {
   data: 'Data',
+  work: 'Work',
   chat: 'Chat',
   projects: 'Projects',
   sources: 'Sources',
@@ -517,7 +518,7 @@ export function paneView(
       )}
 
       {/* Roadmap Goals */}
-      {tab === 'data' && v.goals.length > 0 && (
+      {tab === 'work' && v.goals.length > 0 && (
         <Box flexDirection="column" gap="xs">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center">
             <Text size="caption" weight="semibold" dimColor>
@@ -534,7 +535,7 @@ export function paneView(
       )}
 
       {/* Roadmap Decisions */}
-      {tab === 'data' && decisions.length > 0 && (
+      {tab === 'work' && decisions.length > 0 && (
         <Box flexDirection="column" gap="xs">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center">
             <Text size="caption" weight="semibold" dimColor>

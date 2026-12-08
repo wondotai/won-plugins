@@ -111,7 +111,7 @@ export type TeamChat = {
 }
 
 /** One part of the pane, picked in the switcher under its header. */
-export type DriveTab = 'data' | 'chat' | 'projects' | 'sources'
+export type DriveTab = 'data' | 'work' | 'chat' | 'projects' | 'sources'
 
 export type DriveView = {
   status: 'idle' | 'loading' | 'ready' | 'error'

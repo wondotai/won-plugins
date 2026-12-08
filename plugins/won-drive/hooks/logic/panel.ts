@@ -297,15 +297,17 @@ function chatMessage(value: unknown, depth: number): ChatMessage[] {
 
 /** The parts of the pane this team has something in, in the order the switcher draws them. */
 export function paneTabs(v: DriveView): DriveTab[] {
-  const work = v.card?.work
+  const usage = v.card?.work
   const data =
     v.sales !== undefined ||
     v.salesError !== undefined ||
+    (usage != null && (usage.threads > 0 || usage.turns > 0))
+  const hasWork =
     v.goals.length > 0 ||
-    v.activity.some(entry => entry.kind === 'Decision') ||
-    (work != null && (work.threads > 0 || work.turns > 0))
+    v.activity.some(entry => entry.kind === 'Decision')
   return [
     ...(data ? ['data' as const] : []),
+    ...(hasWork ? ['work' as const] : []),
     ...(v.chat || v.chatNote ? ['chat' as const] : []),
     ...(v.status === 'ready' && v.team ? ['projects' as const] : []),
     ...(v.sources.length > 0 ? ['sources' as const] : []),

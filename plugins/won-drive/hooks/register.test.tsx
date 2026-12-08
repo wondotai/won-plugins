@@ -227,6 +227,11 @@ test('full Build 28 panel parity across terminal and desktop surfaces (MCP-only 
       expect(await ui.find({ type: 'Text', text: /[▁▂▃▄▅▆▇█]{3,}/ }), 'terminal: text sparkline').toBeDefined()
     }
 
+    // Goals & Decisions live on their own Work tab (not on Data).
+    expect(await ui.find({ key: 'goal:g-active' }), `${surface}: goal hidden on data`).toBeUndefined()
+    await ui.press({ key: 'tab:work' })
+    expect(await ui.find({ type: 'Text', text: /^\$55,000$/ }), `${surface}: sales hidden on work`).toBeUndefined()
+
     // Done goal filtered out; open goals rendered and expandable with "Add to thread".
     expect(await ui.find({ key: 'goal:g-done' }), `${surface}: done goal hidden`).toBeUndefined()
     expect(await ui.find({ key: 'goal:g-active' }), `${surface}: active goal visible`).toBeDefined()
