@@ -10,6 +10,7 @@ Connects Claude Code (CLI, Claude Desktop Code tab, VS Code, and Mobile) to your
 - **Repository-to-team auto-linking:** Matches the current git remote (`$.session.repo()`) against your teams' listed repositories and stays silent on unlisted personal repositories.
 - **Fail-closed team lock:** Locks Claude's Drive MCP tool calls strictly to the active team and denies cross-team calls unless unlocked.
 - **Docked team panel, Desktop widget, and AbovePrompt bar:** Displays the team's brand logo, clickable website, Agent avatar & name, month-to-date Shopify net sales & orders (with exact date range and area sparkline), open Roadmap goals with one-click **Add to thread**, recent decisions, connected sources, and Projects.
+- **Team channel in the panel:** When a team has a Team channel in Slack, the panel shows its newest messages and reads them again twice a minute while it is open. A person signed in for one team, who connected their Slack account on the team's channel page in Won Drive, sends a message from the field under them; it is sent to Slack as them. Claude reads the channel when asked and never sends to it: the plugin refuses the model's own calls to `post_team_channel`. A sign-in made before version 0.10.0 signs in again to read the channel.
 - **Optional staff usage reporting:** When a local Won Drive desktop OAuth token is present, reports completed main-loop turn token counts and hashed thread metadata to Drive.
 
 ## Commands

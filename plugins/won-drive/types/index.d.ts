@@ -83,6 +83,33 @@ export type TeamRepositoryEntry = {
   repositories: string[]
 }
 
+/** One message of a team's Team channel, as Drive's `read_team_channel` gives it: words, who wrote them and when. */
+export type ChatMessage = {
+  /** ISO time the message was written. */
+  at: string
+  author: string
+  /** Written by the team's Agent. */
+  agent: boolean
+  text: string
+  /** Names of the files on the message. */
+  files: string[]
+  /** How many replies the message has in Slack. */
+  replies: number
+  /** The newest replies, oldest first. */
+  thread: ChatMessage[]
+}
+
+export type TeamChat = {
+  /** The channel's name. */
+  channel: string
+  /** The person connected their own Slack account on Drive, so a message of theirs can be sent. */
+  writes: boolean
+  /** This Drive connection may send a message to the channel. */
+  sends: boolean
+  /** The newest messages, oldest first. */
+  messages: ChatMessage[]
+}
+
 export type DriveView = {
   status: 'idle' | 'loading' | 'ready' | 'error'
   /** Connected Drive MCP server name in this session, once discovered. */
@@ -128,6 +155,18 @@ export type DriveView = {
   activity: TeamActivity[]
   /** Team Projects (click to insert read prompt). */
   projects: Project[]
+  /** The team's Team channel, when the team has one and the person may read it. */
+  chat?: TeamChat
+  /** What the person does to read the channel here, when Drive refused the read for a reason they can fix. */
+  chatNote?: string
+  /** Why the last message was not sent. */
+  chatError?: string
+  /** A message is being sent. */
+  chatSending?: boolean
+  /** Messages sent from the pane this session: each gives the field a new address, which empties it. */
+  chatSent?: number
+  /** Whether every loaded message is shown in the pane. */
+  showAllChat?: boolean
 }
 
 declare module 'claude-code' {

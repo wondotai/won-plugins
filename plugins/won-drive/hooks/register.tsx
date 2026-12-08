@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PluginOptions, Register } from 'claude-code'
 
-import type { DriveView, Project, TeamCard, TeamRepositoryEntry } from '../types'
+import type { DriveView, Project, TeamCard, TeamChat, TeamRepositoryEntry } from '../types'
 import {
   ROADMAP_ACTIVITY,
   ROADMAP_GOALS,
@@ -14,6 +14,7 @@ import {
   findShopifySource,
   pngAspectRatio,
   readActivity,
+  readChat,
   readCurrency,
   readGoals,
   readSales,
@@ -67,8 +68,14 @@ const TEAM_TOOLS = new Set([
   'read_project_records',
   'list_sources',
   'read_source',
+  'read_team_channel',
   'request_link',
 ])
+
+// The tool that sends a message to a team's channel. The pane calls it with what the person typed; the model never does.
+const SEND_TOOL = 'post_team_channel'
+const SEND_REFUSAL =
+  "A message to the team's channel is sent by the person, from the Won Drive pane. Give them the words and they can send them there."
 
 type PanelMode = 'auto' | 'command' | 'off'
 
@@ -105,7 +112,7 @@ const EMPTY: DriveView = {
 
 // Bump `shape` whenever DriveView fields change so old persisted state resets cleanly.
 const view = atom({ plugin: 'won-drive', key: 'view' } as const, EMPTY, {
-  shape: 'view-8',
+  shape: 'view-9',
 })
 
 function patch($: EngineInterface, fields: Partial<DriveView>): Promise<DriveView> {
@@ -117,6 +124,15 @@ export const SIGN_IN =
   'Sign in to Won Drive to use it here: run /mcp and choose plugin:won-drive:won-drive, or in the desktop app choose won-drive under Connectors.'
 
 const SIGN_IN_CHECK_MS = 3000
+
+/** What a person does when their Drive sign-in was made before it could read a team's channel. */
+export const CHAT_SIGN_IN =
+  "To read your team's channel here, sign in to Won Drive again: run /mcp, choose plugin:won-drive:won-drive and authenticate again, or in the desktop app reconnect won-drive under Connectors."
+/** How Drive begins its refusal of a sign-in whose consent did not name the channel. */
+const CHAT_CONSENT_REFUSAL = "This app's sign-in does not let it read"
+const CHAT_OUTSIDE = "Slack does not have you in this team's channel. Join it in Slack to read it here."
+const CHAT_CONNECT_SLACK = "Connect your Slack account on the team's channel page in Won Drive to write here."
+const CHAT_CHECK_MS = 30_000
 
 /** No Drive connection answers until the person signs in. */
 class SignInNeeded extends Error {
@@ -343,6 +359,72 @@ async function tryMcp(
   }
 }
 
+type ChatRead = { chat?: TeamChat; chatNote?: string }
+
+/**
+ * Reads a team's Team channel. A team with no channel, and a Drive that does not have the tool, read as nothing.
+ * Null when the read failed for a passing reason (a busy Slack, a read a moment ago): what is shown stays.
+ */
+async function readTeamChat($: EngineInterface, team: string): Promise<ChatRead | null> {
+  try {
+    const answer = await callMcp($, 'read_team_channel', { team })
+    const chat = readChat(answer)
+    if (chat !== null) return { chat }
+    const state = (answer as { state?: unknown } | null)?.state
+    return state === 'outside' ? { chatNote: CHAT_OUTSIDE } : {}
+  } catch (error) {
+    return reason(error).startsWith(CHAT_CONSENT_REFUSAL) ? { chatNote: CHAT_SIGN_IN } : null
+  }
+}
+
+/** Reads the shown team's channel again and draws it, unless the person picked another team meanwhile. */
+async function refreshChat($: EngineInterface, team: string): Promise<void> {
+  const next = await readTeamChat($, team)
+  if (next === null) return
+  await update($, view, now =>
+    now.team === team ? { ...now, chat: next.chat, chatNote: next.chatNote } : now,
+  )
+}
+
+let chatWatch: { cancel: () => void } | undefined
+
+/** While the pane shows a team's channel, reads it again twice a minute. */
+function watchChat($: EngineInterface, team: string): void {
+  chatWatch?.cancel()
+  let asking = false
+  const watch = $.clock.every(CHAT_CHECK_MS, () => {
+    if (asking) return
+    asking = true
+    void (async () => {
+      const shown = await read($, view)
+      if (shown.team !== team || (!shown.chat && !shown.chatNote)) return watch.cancel()
+      if (!shown.paneOpen || shown.chatSending) return
+      await refreshChat($, team)
+    })().finally(() => {
+      asking = false
+    })
+  })
+  chatWatch = watch
+}
+
+/** Sends what the person typed in the pane to the shown team's channel, then reads the channel again. */
+async function sendChat($: EngineInterface, typed: string): Promise<void> {
+  const body = typed.trim()
+  const shown = await read($, view)
+  const team = shown.team
+  if (body === '' || !team || shown.chatSending || !shown.chat?.sends || !shown.chat.writes) return
+  await patch($, { chatSending: true, chatError: undefined })
+  try {
+    await callMcp($, SEND_TOOL, { team, text: body })
+    await update($, view, now => ({ ...now, chatSent: (now.chatSent ?? 0) + 1 }))
+    await refreshChat($, team)
+  } catch (error) {
+    await patch($, { chatError: reason(error) })
+  } finally {
+    await patch($, { chatSending: false })
+  }
+}
+
 /** Loads a team's full Build 28 panel: card, sources, MTD Shopify sales, Roadmap goals & activity, Projects. */
 async function loadTeamData(
   $: EngineInterface,
@@ -369,17 +451,24 @@ async function loadTeamData(
     showAllDecisions: false,
     showAllSources: false,
     showProjects: false,
+    chat: undefined,
+    chatNote: undefined,
+    chatError: undefined,
+    chatSending: false,
+    showAllChat: false,
   })
   showStatus($, updated, options)
+  chatWatch?.cancel()
 
   const bearer = token === undefined ? await readLocalBearerToken($, options) : token
 
   try {
-    const [mcpCardAnswer, restCard, projectsAnswer, sourcesAnswer] = await Promise.all([
+    const [mcpCardAnswer, restCard, projectsAnswer, sourcesAnswer, chatAnswer] = await Promise.all([
       tryMcp($, 'read_team_card', { team, images: true }),
       fetchTeamCard($, team, bearer),
       callMcp($, 'list_projects', { team }) as Promise<{ projects?: Project[] }>,
       tryMcp($, 'list_sources', { team }),
+      readTeamChat($, team),
     ])
 
     // Abort stale write if the user picked another team mid-flight.
@@ -473,10 +562,13 @@ async function loadTeamData(
       goals,
       activity,
       projects,
+      chat: chatAnswer?.chat,
+      chatNote: chatAnswer?.chatNote,
       // Auto-expand Projects when a team has no Sales or Roadmap goals so the pane is immediately useful.
       showProjects: goals.length === 0 && sales === undefined && projects.length > 0,
     })
     showStatus($, ready, options)
+    if (ready.chat || ready.chatNote) watchChat($, team)
   } catch (error) {
     if ((await read($, view)).team === team) {
       await patch($, { status: 'error', error: reason(error) })
@@ -661,6 +753,8 @@ export const register: Register = (on, rawOptions) => {
   on('tool.call', async ($, e, next) => {
     const name = /^mcp__(.+)__([a-z_]+)$/.exec(String(e.tool))
     if (!name) return next(e)
+    // On every server and whatever the lock: the model sends no message to a team's people.
+    if (name[2] === SEND_TOOL) return { deny: SEND_REFUSAL }
     const v = await read($, view)
     if (!v.locked || !v.team || !v.server) return next(e)
     const [, server, tool] = name
@@ -675,7 +769,7 @@ export const register: Register = (on, rawOptions) => {
   }).catch(($, e, next) =>
     next.called
       ? next(e)
-      : { deny: `${$.plugin.name}: its team lock failed, so the call was refused.` },
+      : { deny: `${$.plugin.name}: its check of this call failed, so the call was refused.` },
   )
 
   on('session.start', async ($, e, next) => {
@@ -796,6 +890,7 @@ export const register: Register = (on, rawOptions) => {
       Button: table.Button,
       Select: table.Select,
       Link: table.Link,
+      Input: table.Input,
       // `ui.resolve` fills omitted elements with fragment stubs; only pass Svg on surfaces that draw it.
       ...(e.surface !== 'terminal' && 'Svg' in table ? { Svg: table.Svg } : {}),
     }
@@ -822,6 +917,10 @@ export const register: Register = (on, rawOptions) => {
       onToggleProjects: async () => {
         await update($, view, now => ({ ...now, showProjects: !now.showProjects }))
       },
+      onToggleAllChat: async () => {
+        await update($, view, now => ({ ...now, showAllChat: !now.showAllChat }))
+      },
+      onSendChat: (typed: string) => sendChat($, typed),
       onAddToThread: async (text: string) => {
         await $.prompt.fill({ text, mode: 'insert' })
       },
@@ -837,6 +936,8 @@ export const register: Register = (on, rawOptions) => {
       return widgetView(kit, v, actions)
     }
 
-    return paneView(kit, v, e.props.bodyColumns ?? 48, actions)
+    return paneView(kit, v, e.props.bodyColumns ?? 48, actions, {
+      connectSlack: CHAT_CONNECT_SLACK,
+    })
   })
 }

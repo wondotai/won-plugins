@@ -3,10 +3,11 @@
 /* @jsxFrag Fragment */
 import type { Elements, RenderElement } from 'claude-code'
 
-import type { DriveGoalStanding, DriveView, Project, TeamGoal } from '../../types'
+import type { ChatMessage, DriveGoalStanding, DriveView, Project, TeamGoal } from '../../types'
 import {
   accentBarSvg,
   avatarSvg,
+  chatTime,
   compact,
   driveGoalStanding,
   formatDateRange,
@@ -24,8 +25,12 @@ import {
 
 const SHOWN_DECISIONS = 3
 const SHOWN_SOURCES = 6
+const SHOWN_CHAT = 6
 
-export type PaneKit = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button' | 'Select' | 'Link'> & {
+export type PaneKit = Pick<
+  Elements['terminal'],
+  'Box' | 'Text' | 'Button' | 'Select' | 'Link' | 'Input'
+> & {
   Svg?: Elements['desktop']['Svg']
 }
 
@@ -38,6 +43,13 @@ export type PaneActions = {
   onToggleProjects: () => void | Promise<void>
   onAddToThread: (text: string) => void | Promise<void>
   onOpenProject: (project: Project) => void | Promise<void>
+  onToggleAllChat: () => void | Promise<void>
+  onSendChat: (typed: string) => void | Promise<void>
+}
+
+/** What the pane is drawn with besides the view: the sentence for a person whose Slack is not connected. */
+export type PaneFacts = {
+  connectSlack: string
 }
 
 const STANDING_GLYPH: Record<DriveGoalStanding, string> = {
@@ -116,8 +128,9 @@ export function paneView(
   v: DriveView,
   bodyColumns: number,
   actions: PaneActions,
+  facts: PaneFacts,
 ): RenderElement {
-  const { Box, Text, Button, Select, Link, Svg } = kit
+  const { Box, Text, Button, Select, Link, Input, Svg } = kit
   const accent = v.card?.accent?.light ?? v.card?.accent?.night
   const sparkStroke = v.card?.accent?.night ?? v.card?.accent?.light ?? '#6366f1'
   const today = todayUtc()
@@ -126,6 +139,40 @@ export function paneView(
   const hiddenSources = v.showAllSources ? 0 : Math.max(0, v.sources.length - SHOWN_SOURCES)
   const shownSources = hiddenSources > 0 ? v.sources.slice(0, SHOWN_SOURCES) : v.sources
   const folders = [...new Set(v.projects.map(p => p.folder ?? ''))]
+  const chatMessages = v.chat?.messages ?? []
+  const hiddenChat = v.showAllChat ? 0 : Math.max(0, chatMessages.length - SHOWN_CHAT)
+  const shownChat = hiddenChat > 0 ? chatMessages.slice(-SHOWN_CHAT) : chatMessages
+  const now = Date.now()
+
+  const renderMessage = (message: ChatMessage, key: string, isReply: boolean): RenderElement => {
+    const unshown = message.replies - message.thread.length
+    return (
+      <Box key={key} flexDirection="column" gap={0} {...(isReply ? { paddingLeft: 'sm' as const } : {})}>
+        <Box flexDirection="row" alignItems="center" gap="xs">
+          <Text size="caption" weight="semibold" color={message.agent ? accent : undefined}>
+            {message.author}
+          </Text>
+          <Text size="caption" dimColor tabular>
+            {chatTime(message.at, now)}
+          </Text>
+        </Box>
+        {message.text !== '' && <Text size="footnote">{message.text}</Text>}
+        {message.files.length > 0 && (
+          <Text size="caption" dimColor>
+            {message.files.join(', ')}
+          </Text>
+        )}
+        {!isReply && unshown > 0 && (
+          <Text size="caption" dimColor tabular>
+            {message.thread.length === 0
+              ? `${unshown} ${unshown === 1 ? 'reply' : 'replies'}`
+              : `${unshown} earlier ${unshown === 1 ? 'reply' : 'replies'}`}
+          </Text>
+        )}
+        {message.thread.map((reply, index) => renderMessage(reply, `${key}:reply:${index}`, true))}
+      </Box>
+    )
+  }
 
   const mtd = v.sales ? monthToDate(v.sales.days) : null
   const salesRange = v.sales ? (formatDateRange(v.sales.days) ?? 'Month to date') : null
@@ -358,6 +405,69 @@ export function paneView(
             ) : (
               <Text color={accent}>{textSparkline(sparkValues)}</Text>
             ))}
+        </Box>
+      )}
+
+      {/* Team channel: the team's Slack channel, read live, and a field for the person's own message */}
+      {(v.chat || v.chatNote) && (
+        <Box flexDirection="column" gap="xs">
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+            <Text size="caption" weight="semibold" dimColor>
+              TEAM CHANNEL
+            </Text>
+            {v.chat && (
+              <Text size="caption" dimColor wrap="truncate-end">
+                {v.chat.channel}
+              </Text>
+            )}
+          </Box>
+          {v.chatNote && (
+            <Text size="footnote" dimColor>
+              {v.chatNote}
+            </Text>
+          )}
+          {v.chat && chatMessages.length > SHOWN_CHAT && (
+            <Button key="chat-toggle" plain dimColor onPress={actions.onToggleAllChat}>
+              <Text size="caption" dimColor>
+                {v.showAllChat ? 'Fewer' : `${hiddenChat} earlier`}
+              </Text>
+            </Button>
+          )}
+          {v.chat && chatMessages.length === 0 && (
+            <Text size="footnote" dimColor>
+              No messages
+            </Text>
+          )}
+          {shownChat.length > 0 && (
+            <Box flexDirection="column" gap="xs">
+              {shownChat.map((message, index) =>
+                renderMessage(message, `chat:${message.at}:${index}`, false),
+              )}
+            </Box>
+          )}
+          {v.chat?.sends && v.chat.writes && (
+            <Input
+              key={`chat-input:${v.chatSent ?? 0}`}
+              placeholder="Message"
+              submitLabel="send"
+              onSubmit={actions.onSendChat}
+            />
+          )}
+          {v.chat?.sends && !v.chat.writes && (
+            <Text size="footnote" dimColor>
+              {facts.connectSlack}
+            </Text>
+          )}
+          {v.chatSending && (
+            <Text size="caption" dimColor>
+              Sending…
+            </Text>
+          )}
+          {v.chatError && (
+            <Text size="footnote" color="error">
+              {v.chatError}
+            </Text>
+          )}
         </Box>
       )}
 

@@ -1,5 +1,6 @@
 import type { SessionStartInput } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
 
 import { driveGoalStanding, formatDateRange, goalPrompt, sparklinePoints } from './logic/panel'
 import { driveTeamForRepository, normalizeRemoteUrl } from './logic/repoMatch'
@@ -750,5 +751,175 @@ test('MCP read_team_card loads cover photo, logo, avatar, and renamed Shopify st
   expect(await ui.find({ type: 'Link' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^\$90,000$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^Dec 1–7$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+const CHANNEL = (messages: unknown[], more: Record<string, unknown> = {}) => ({
+  team: 'Acme',
+  state: 'open',
+  channel: '#acme-team',
+  writes: true,
+  sends: true,
+  messages,
+  ...more,
+})
+
+function chatSession(
+  on: Parameters<TestBody>[1],
+  channel: () => ReturnType<typeof text> | { value: { content: { type: 'text'; text: string }[]; isError: true } },
+  calls: { tool: string; args?: Record<string, unknown> }[] = [],
+  post: () => ReturnType<typeof text> | ReturnType<typeof refused> = () => text({ team: 'Acme', sent: true }),
+) {
+  const clock = mock.clock(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.status', () => ({ value: undefined }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.info', () => ({ value: { transcriptPath: '', isHosted: true } }))
+  on('session.repo', () => ({ value: null }))
+  on('tool.list', () => ({ value: [] }))
+  on('mcp.connect', () => ({ value: { isConnected: true, server: 'won-drive' } }))
+  on('store.get', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('mcp.call', (_, e) => {
+    calls.push({ tool: e.tool, args: e.args as Record<string, unknown> | undefined })
+    if (e.tool === 'list_teams') return text({ teams: ['Acme'] })
+    if (e.tool === 'read_team_channel') return channel()
+    if (e.tool === 'post_team_channel') return post()
+    return text({ projects: [], records: [], rows: [] })
+  })
+  return clock
+}
+
+const refused = (reason: string) => ({
+  value: { content: [{ type: 'text' as const, text: reason }], isError: true as const },
+})
+
+test("the pane shows the team's channel, reads it again twice a minute, and sends what the person typed", async ($, on) => {
+  const calls: { tool: string; args?: Record<string, unknown> }[] = []
+  let messages: unknown[] = [
+    {
+      at: '2026-12-07T10:00:00.000Z',
+      author: 'Ana',
+      text: 'Morning. Numbers are in.',
+      files: ['Plan.pdf'],
+      replies: 4,
+      thread: [{ at: '2026-12-07T10:05:00.000Z', author: 'Ava', agent: true, text: 'Read them.' }],
+    },
+  ]
+  const clock = chatSession(on, () => text(CHANNEL(messages)), calls)
+
+  await $.session.start(SESSION)
+  await clock.advance(50)
+  await flushMicrotasks(40)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^TEAM CHANNEL$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^#acme-team$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Morning\. Numbers are in\.$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Plan\.pdf$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Read them\.$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^3 earlier replies$/ })).toBeDefined()
+  expect(calls.filter(call => call.tool === 'read_team_channel')).toHaveLength(1)
+  expect(calls.find(call => call.tool === 'read_team_channel')?.args).toEqual({ team: 'Acme' })
+
+  // Twice a minute while the pane is open, the channel is read again and what is new is drawn.
+  messages = [...messages, { at: '2026-12-07T10:20:00.000Z', author: 'Ben', text: 'On it.' }]
+  await clock.advance(30_000)
+  await flushMicrotasks(40)
+  expect(calls.filter(call => call.tool === 'read_team_channel')).toHaveLength(2)
+  expect(await ui.find({ type: 'Text', text: /^On it\.$/ })).toBeDefined()
+
+  // What the person typed is sent as they typed it, to the shown team; the field empties and the channel is read again.
+  expect(await ui.find({ key: 'chat-input:0' })).toBeDefined()
+  await ui.input({ key: 'chat-input:0', text: '  Thanks, looking now  ' })
+  await flushMicrotasks(40)
+  expect(calls.find(call => call.tool === 'post_team_channel')?.args).toEqual({
+    team: 'Acme',
+    text: 'Thanks, looking now',
+  })
+  expect(await ui.find({ key: 'chat-input:0' })).toBeUndefined()
+  expect(await ui.find({ key: 'chat-input:1' })).toBeDefined()
+  expect(calls.filter(call => call.tool === 'read_team_channel')).toHaveLength(3)
+
+  // An empty field sends nothing.
+  await ui.input({ key: 'chat-input:1', text: '   ' })
+  await flushMicrotasks(20)
+  expect(calls.filter(call => call.tool === 'post_team_channel')).toHaveLength(1)
+  await ui.unmount()
+})
+
+test("the model's own call to the tool that sends is refused, on every server and with no team loaded", async ($, on) => {
+  const reached: unknown[] = []
+  on('tool.call', (_, e) => {
+    reached.push(e)
+    return { result: {} }
+  })
+  for (const tool of ['mcp__won-drive__post_team_channel', 'mcp__claude_ai_Won_Drive__post_team_channel'] as const) {
+    expect((await $.tool.call({ tool, team: 'Acme', text: 'Hello' })).deny).toMatch(
+      /sent by the person, from the Won Drive pane/,
+    )
+  }
+  expect(reached).toHaveLength(0)
+  expect((await $.tool.call({ tool: 'mcp__other__read_project' })).deny).toBeUndefined()
+  expect(reached).toHaveLength(1)
+})
+
+test('a message Drive refuses stays in the field with its reason', async ($, on) => {
+  const clock = chatSession(on, () => text(CHANNEL([])), [], () =>
+    refused('This message holds what reads as a key or a password. Send it without.'),
+  )
+  await $.session.start(SESSION)
+  await clock.advance(50)
+  await flushMicrotasks(40)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^No messages$/ })).toBeDefined()
+  await ui.input({ key: 'chat-input:0', text: 'the key is sk-test' })
+  await flushMicrotasks(40)
+  expect(await ui.find({ type: 'Text', text: /reads as a key or a password/ })).toBeDefined()
+  expect(await ui.find({ key: 'chat-input:0' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the pane draws a field only where a message can be sent, and says what a person does to read or write', async ($, on) => {
+  let answer: () => ReturnType<typeof text> | ReturnType<typeof refused> = () =>
+    text(CHANNEL([{ at: '2026-12-07T10:00:00.000Z', author: 'Ana', text: 'Hello' }], { sends: false }))
+  const clock = chatSession(on, () => answer())
+  await $.session.start(SESSION)
+  await clock.advance(50)
+  await flushMicrotasks(40)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const refresh = async () => {
+    await ui.press({ key: 'refresh' })
+    await flushMicrotasks(60)
+  }
+
+  // A sign-in that reads several teams reads the channel and has no field.
+  expect(await ui.find({ type: 'Text', text: /^Hello$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Input' })).toBeUndefined()
+
+  // A person who has not connected Slack on Drive is told where to.
+  answer = () => text(CHANNEL([], { writes: false }))
+  await refresh()
+  expect(await ui.find({ type: 'Input' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^Connect your Slack account/ })).toBeDefined()
+
+  // A sign-in made before Drive could read a channel is told to sign in again.
+  answer = () =>
+    refused("This app's sign-in does not let it read or write in a team's channel. Sign in again from the app, and allow it.")
+  await refresh()
+  expect(await ui.find({ type: 'Text', text: /sign in to Won Drive again/ })).toBeDefined()
+  expect(await ui.find({ type: 'Input' })).toBeUndefined()
+
+  // Slack does not have the person in the channel.
+  answer = () => text({ team: 'Acme', state: 'outside' })
+  await refresh()
+  expect(await ui.find({ type: 'Text', text: /^Slack does not have you in this team's channel/ })).toBeDefined()
+
+  // A team with no channel, and a Drive without the tool, show no section.
+  for (const none of [() => text({ team: 'Acme', state: 'none' }), () => refused('Unknown tool: read_team_channel')]) {
+    answer = none
+    await refresh()
+    expect(await ui.find({ type: 'Text', text: /^TEAM CHANNEL$/ })).toBeUndefined()
+  }
   await ui.unmount()
 })

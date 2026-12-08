@@ -1,8 +1,10 @@
 import type {
+  ChatMessage,
   DriveGoalStanding,
   SalesDay,
   TeamActivity,
   TeamCard,
+  TeamChat,
   TeamGoal,
   TeamSales,
 } from '../../types'
@@ -250,6 +252,58 @@ export function readActivity(answer: unknown): TeamActivity[] {
     })
     .toSorted((left, right) => right.date.localeCompare(left.date))
     .slice(0, MAX_ACTIVITY)
+}
+
+const MAX_CHAT = 30
+const MAX_CHAT_REPLIES = 5
+const MAX_CHAT_TEXT = 600
+
+function chatMessage(value: unknown, depth: number): ChatMessage[] {
+  if (!isRecord(value)) return []
+  const at = text(value.at, 40)
+  const author = text(value.author, 80)
+  if (at === null || author === null || Number.isNaN(Date.parse(at))) return []
+  const body = typeof value.text === 'string' ? value.text.trim() : ''
+  const files = Array.isArray(value.files)
+    ? value.files.flatMap(file => text(file, 120) ?? []).slice(0, 6)
+    : []
+  if (body === '' && files.length === 0) return []
+  const thread =
+    depth === 0 && Array.isArray(value.thread)
+      ? value.thread.flatMap(reply => chatMessage(reply, 1)).slice(-MAX_CHAT_REPLIES)
+      : []
+  return [
+    {
+      at,
+      author,
+      agent: value.agent === true,
+      text: body.length > MAX_CHAT_TEXT ? `${body.slice(0, MAX_CHAT_TEXT)}…` : body,
+      files,
+      replies: Math.max(count(value.replies) ?? 0, thread.length),
+      thread,
+    },
+  ]
+}
+
+/** A team's Team channel from Drive's `read_team_channel`: null when the answer is not an open channel. */
+export function readChat(answer: unknown): TeamChat | null {
+  if (!isRecord(answer) || answer.state !== 'open' || !Array.isArray(answer.messages)) return null
+  return {
+    channel: text(answer.channel, 80) ?? 'Team channel',
+    writes: answer.writes === true,
+    sends: answer.sends === true,
+    messages: answer.messages.flatMap(message => chatMessage(message, 0)).slice(-MAX_CHAT),
+  }
+}
+
+/** How long ago a message was written, as the pane shows it: `now`, `5m`, `3h`, then its day. */
+export function chatTime(at: string, now: number): string {
+  const then = Date.parse(at)
+  const minutes = Math.floor((now - then) / 60_000)
+  if (minutes < 1) return 'now'
+  if (minutes < 60) return `${minutes}m`
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h`
+  return new Date(then).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 }
 
 /** Store currency code from Shopify `graphql_query`, or null. */
