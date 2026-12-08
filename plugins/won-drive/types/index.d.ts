@@ -194,10 +194,8 @@ export type DriveView = {
   chatSending?: boolean
   /** Messages sent from the pane this session: each gives the field a new address, which empties it. */
   chatSent?: number
-  /** Rows scrolled up from the newest chat message (0 = anchored at bottom above composer). */
-  chatScroll?: number
-  /** Rows scrolled down from the top on non-chat tabs (Data, Work, Projects, Sources). */
-  tabScroll?: number
+  /** How many recent chat messages to show (defaults to 6 so header, tabs, messages, and composer fit together). */
+  chatLimit?: number
   /** The message whose replies are shown in the pane, by the time it was written. */
   expandedChatAt?: string
   /** True when this panel holds a plugin-isolated human chat send token in `$.store`. */

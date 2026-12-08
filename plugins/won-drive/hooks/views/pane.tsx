@@ -39,13 +39,7 @@ const TAB_LABELS: Record<DriveTab, string> = {
   projects: 'Projects',
   sources: 'Sources',
 }
-const INLINE_CHAT_COUNT = 7
-
-export type PaneLayout = {
-  bodyColumns: number
-  bodyRows: number
-  placement: 'dock' | 'inline' | 'widget' | 'full'
-}
+const DEFAULT_CHAT_COUNT = 6
 
 export type PaneKit = Pick<
   Elements['terminal'],
@@ -63,6 +57,8 @@ export type PaneActions = {
   onAddToThread: (text: string) => void | Promise<void>
   onOpenProject: (project: Project) => void | Promise<void>
   onToggleThread: (at: string) => void | Promise<void>
+  onShowEarlierChat: () => void | Promise<void>
+  onResetChatLimit: () => void | Promise<void>
   onEnablePanelChat: () => void | Promise<void>
   onCancelPanelChat: () => void | Promise<void>
   onSendChat: (typed: string) => void | Promise<void>
@@ -146,13 +142,11 @@ export function widgetView(kit: PaneKit, v: DriveView, actions: PaneActions): Re
 export function paneView(
   kit: PaneKit,
   v: DriveView,
-  layout: PaneLayout,
+  bodyColumns: number,
   actions: PaneActions,
   facts: PaneFacts,
 ): RenderElement {
   const { Box, Text, Button, Select, Link, Input, Markdown, Svg } = kit
-  const { bodyColumns, bodyRows, placement } = layout
-  const frozen = Boolean(v.team) && (placement === 'dock' || placement === 'full') && bodyRows >= 16
   const accent = teamAccent(v.card?.accent, v.darkMode)
   const sparkStroke = accent ?? '#818cf8'
   const today = todayUtc()
@@ -162,10 +156,10 @@ export function paneView(
   const tab = shownTab(v)
   const folders = [...new Set(v.projects.map(p => p.folder ?? ''))]
   const chatMessages = v.chat?.messages ?? []
-  const shownChat = frozen ? chatMessages : chatMessages.slice(-INLINE_CHAT_COUNT)
+  const chatLimit = v.chatLimit ?? DEFAULT_CHAT_COUNT
+  const shownChat = chatMessages.slice(-chatLimit)
+  const hiddenChatCount = Math.max(0, chatMessages.length - shownChat.length)
   const canSendChat = Boolean(v.chat && v.chat.writes && (v.chat.sends || v.panelChatReady))
-  const chatScroll = Math.max(0, v.chatScroll ?? 0)
-  const tabScroll = Math.max(0, v.tabScroll ?? 0)
   const now = Date.now()
 
   const renderMessage = (
@@ -856,76 +850,44 @@ export function paneView(
     </Box>
   )
 
-  if (!frozen) {
-    return (
-      <Box flexDirection="column" gap="md" paddingX="sm" paddingY="xs">
-        {frozenHeader}
-        {tab === 'chat' ? (
-          <Box flexDirection="column" gap="md">
-            {v.chat && chatMessages.length === 0 && (
-              <Text size="footnote" dimColor>
-                No messages
-              </Text>
-            )}
-            {shownChat.length > 0 && chatStream}
-            {chatFooter}
-          </Box>
-        ) : (
-          nonChatBody
-        )}
-      </Box>
-    )
-  }
-
   return (
-    <Box
-      flexDirection="column"
-      height={bodyRows}
-      overflow="hidden"
-      gap="sm"
-      paddingX="sm"
-      paddingY="xs"
-    >
+    <Box flexDirection="column" gap="md" paddingX="sm" paddingY="xs">
       {frozenHeader}
-
-      {/* Scrollable middle zone: fills exact remaining height; header & composer stay frozen */}
-      <Box flexDirection="column" flexGrow={1} overflow="hidden" position="relative">
-        {tab === 'chat' ? (
-          shownChat.length > 0 ? (
-            <Box
-              key="chat-viewport"
-              position="absolute"
-              bottom={chatScroll > 0 ? -chatScroll : 0}
-              left={0}
-              right={0}
-              flexDirection="column"
-            >
-              {chatStream}
-            </Box>
-          ) : (
-            <Box flexDirection="column" gap="xs">
-              {v.chat && chatMessages.length === 0 && (
-                <Text size="footnote" dimColor>
-                  No messages
+      {tab === 'chat' ? (
+        <Box flexDirection="column" gap="md">
+          {v.chat && chatMessages.length === 0 && (
+            <Text size="footnote" dimColor>
+              No messages
+            </Text>
+          )}
+          {(hiddenChatCount > 0 || (v.chatLimit ?? DEFAULT_CHAT_COUNT) > DEFAULT_CHAT_COUNT) && (
+            <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+              {hiddenChatCount > 0 ? (
+                <Button key="chat-earlier" plain dimColor onPress={actions.onShowEarlierChat}>
+                  <Text size="caption" dimColor>
+                    {`Earlier messages (${hiddenChatCount})`}
+                  </Text>
+                </Button>
+              ) : (
+                <Text size="caption" dimColor>
+                  {`Showing all ${chatMessages.length} messages`}
                 </Text>
               )}
+              {(v.chatLimit ?? DEFAULT_CHAT_COUNT) > DEFAULT_CHAT_COUNT && (
+                <Button key="chat-latest" plain dimColor onPress={actions.onResetChatLimit}>
+                  <Text size="caption" dimColor>
+                    Latest only
+                  </Text>
+                </Button>
+              )}
             </Box>
-          )
-        ) : (
-          <Box
-            key="tab-viewport"
-            position="absolute"
-            top={tabScroll > 0 ? -tabScroll : 0}
-            left={0}
-            right={0}
-            flexDirection="column"
-          >
-            {nonChatBody}
-          </Box>
-        )}
-      </Box>
-
-      {chatFooter}
+          )}
+          {shownChat.length > 0 && chatStream}
+          {chatFooter}
+        </Box>
+      ) : (
+        nonChatBody
+      )}
     </Box>
   )
 }

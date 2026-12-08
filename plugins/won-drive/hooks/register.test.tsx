@@ -1165,7 +1165,7 @@ test('upgraded chat renders dark-mode contrast, delta cursor polling, lazy threa
   await ui.unmount()
 })
 
-test('frozen header and tabs stay locked while wheel scroll moves only the middle viewport', async ($, on) => {
+test('pane keeps native scrolling unlocked with equal-width tabs and progressive chat history', async ($, on) => {
   const passedThrough: unknown[] = []
   const clock = mock.clock(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -1212,76 +1212,42 @@ test('frozen header and tabs stay locked while wheel scroll moves only the middl
   await flushMicrotasks(40)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  // Default frozen Chat viewport anchors newest messages at bottom = 0.
-  const chatBox0 = await ui.find({ key: 'chat-viewport' })
-  expect(chatBox0?.props.bottom).toBe(0)
+  // Equal-width segmented tabs: both tab cells share identical width and active cell fills with 'text' background.
+  const chatCell = await ui.find({ key: 'tab-cell:chat' })
+  const projectsCell = await ui.find({ key: 'tab-cell:projects' })
+  expect(chatCell?.props.width).toBe('50%')
+  expect(projectsCell?.props.width).toBe('50%')
+  expect(chatCell?.props.backgroundColor).toBe('text')
+  expect(projectsCell?.props.backgroundColor).toBeUndefined()
 
-  // Scrolling up (by < 0) reveals older messages (bottom becomes negative) without moving the outer pane.
+  // No overflow-hidden trap; latest 6 messages show by default with Earlier messages (10) control.
+  expect(await ui.find({ key: 'chat-viewport' })).toBeUndefined()
+  expect(await ui.find({ type: 'Markdown', text: /^Message 16:/ })).toBeDefined()
+  expect(await ui.find({ type: 'Markdown', text: /^Message 1:/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^Earlier messages \(10\)$/ })).toBeDefined()
+
+  // Native scrolling is never intercepted by the plugin.
   await $.ui.scroll({
     component: 'Pane',
     requestId: 'won-drive',
     offset: 0,
     by: -5,
     bodyRows: 30,
-    contentRows: 30,
-    origin: { kind: 'person' },
-  })
-  await flushMicrotasks(20)
-  expect((await ui.find({ key: 'chat-viewport' }))?.props.bottom).toBe(-5)
-  expect(passedThrough).toHaveLength(0)
-
-  // Scrolling back down reduces the upward offset smoothly.
-  await $.ui.scroll({
-    component: 'Pane',
-    requestId: 'won-drive',
-    offset: 0,
-    by: 3,
-    bodyRows: 30,
-    contentRows: 30,
-    origin: { kind: 'person' },
-  })
-  await flushMicrotasks(20)
-  expect((await ui.find({ key: 'chat-viewport' }))?.props.bottom).toBe(-2)
-
-  // Switching to Projects resets scroll to top = 0; scrolling down shifts top negative.
-  await ui.press({ key: 'tab:projects' })
-  await flushMicrotasks(20)
-  expect((await ui.find({ key: 'tab-viewport' }))?.props.top).toBe(0)
-  await $.ui.scroll({
-    component: 'Pane',
-    requestId: 'won-drive',
-    offset: 0,
-    by: 4,
-    bodyRows: 30,
-    contentRows: 30,
-    origin: { kind: 'person' },
-  })
-  await flushMicrotasks(20)
-  expect((await ui.find({ key: 'tab-viewport' }))?.props.top).toBe(-4)
-  expect(passedThrough).toHaveLength(0)
-
-  // Switching back to Chat resets chat-viewport to newest (bottom = 0).
-  await ui.press({ key: 'tab:chat' })
-  await flushMicrotasks(20)
-  expect((await ui.find({ key: 'chat-viewport' }))?.props.bottom).toBe(0)
-  await ui.unmount()
-
-  // Inline placement falls back to natural flow and passes ui.scroll through to the engine.
-  const inlineUi = await $.ui.mount({
-    ...PANE,
-    props: { ...PANE.props, placement: 'inline' },
-    surface: 'terminal',
-  })
-  expect(await inlineUi.find({ key: 'chat-viewport' })).toBeUndefined()
-  await $.ui.scroll({
-    component: 'Pane',
-    requestId: 'won-drive',
-    offset: 0,
-    by: 2,
-    bodyRows: 30,
     contentRows: 60,
     origin: { kind: 'person' },
   })
-  expect(passedThrough).toHaveLength(1)
-  await inlineUi.unmount()
+  expect(passedThrough.length).toBeGreaterThanOrEqual(1)
+
+  // Clicking Earlier messages reveals older history; Latest only collapses back to 6.
+  await ui.press({ key: 'chat-earlier' })
+  await flushMicrotasks(20)
+  expect(await ui.find({ type: 'Markdown', text: /^Message 1:/ })).toBeDefined()
+  expect(await ui.find({ key: 'chat-latest' })).toBeDefined()
+
+  await ui.press({ key: 'chat-latest' })
+  await flushMicrotasks(20)
+  expect(await ui.find({ type: 'Markdown', text: /^Message 1:/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^Earlier messages \(10\)$/ })).toBeDefined()
+
+  await ui.unmount()
 })
