@@ -1251,3 +1251,200 @@ test('pane keeps native scrolling unlocked with equal-width tabs and progressive
 
   await ui.unmount()
 })
+
+test('data tab renders Shopify MTD/30d pulse, Scorecard KPIs, monthly YoY chart, channels, and expandable metric sections', async ($, on) => {
+  const filledPrompts: string[] = []
+  const clock = mock.clock(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.status', () => ({ value: undefined }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.info', () => ({ value: { transcriptPath: '', isHosted: true } }))
+  on('session.repo', () => ({ value: null }))
+  on('tool.list', () => ({ value: [] }))
+  on('mcp.connect', () => ({ value: { isConnected: true, server: 'won-drive' } }))
+  on('store.get', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('prompt.fill', (_, e) => {
+    filledPrompts.push(e.text)
+    return { isFilled: true, text: e.text, cursor: e.text.length }
+  })
+  on('mcp.call', (_, e) => {
+    if (e.tool === 'list_teams') return text({ teams: ['Acme'] })
+    if (e.tool === 'list_sources') return text({ sources: [{ source: 'shopify', name: 'Shopify' }] })
+    if (e.tool === 'list_projects') {
+      return text({
+        projects: [{ project: 'scorecard', title: 'Scorecard', sections: ['metrics', 'notes'] }],
+      })
+    }
+    if (e.tool === 'read_source') {
+      const readName = (e.args as { read?: string })?.read
+      if (readName === 'graphql_query') return text({ data: { data: { shop: { currencyCode: 'USD' } } } })
+      // 30 completed days across Nov & Dec so MTD, 30d toggle, AOV, 7d WoW, and yesterday all compute cleanly.
+      const rows = Array.from({ length: 30 }, (_, i) => {
+        const dt = new Date(Date.UTC(2026, 10, 9 + i))
+        const day = dt.toISOString().slice(0, 10)
+        const net_sales = i >= 23 ? 5000 : 4000
+        return { day, net_sales, orders: 50 }
+      })
+      return text({ source: 'Shopify', rows })
+    }
+    if (e.tool === 'read_project') {
+      return text({
+        project: 'scorecard',
+        title: 'Scorecard',
+        sections: [
+          {
+            section: 'kpis',
+            kind: 'data',
+            title: 'Scorecard',
+            columns: [
+              { key: 'section', label: 'Section' },
+              { key: 'label', label: 'Metric' },
+              { key: 'quarterToDate', label: 'Q4 QTD' },
+              { key: 'ytd', label: '2026 YTD' },
+              { key: 'change', label: 'YoY' },
+            ],
+          },
+          {
+            section: 'monthly-rev',
+            kind: 'chart',
+            title: 'Monthly Revenue',
+            series: [
+              { key: 'revenue', label: 'Revenue' },
+              { key: 'previousRevenue', label: 'Prior' },
+            ],
+          },
+          {
+            section: 'channels',
+            kind: 'data',
+            title: 'Traffic Sources',
+            columns: [
+              { key: 'source', label: 'Source' },
+              { key: 'sessions', label: 'Sessions' },
+              { key: 'revenue', label: 'Revenue' },
+            ],
+          },
+        ],
+      })
+    }
+    if (e.tool === 'read_project_section') {
+      const section = (e.args as { section?: string })?.section
+      if (section === 'kpis') {
+        return text({
+          section: 'kpis',
+          period: 'Through Dec 6',
+          labels: { quarterToDate: 'Q4 QTD', ytd: '2026 YTD', previousYtd: '2025 YTD' },
+          rows: [
+            {
+              section: 'Sales',
+              label: 'Revenue',
+              quarterToDate: '$820K',
+              ytd: '$4.1M',
+              previousYtd: '$3.5M',
+              change: 0.17,
+              direction: 'higher-better',
+              benchmark: null,
+              status: null,
+            },
+            {
+              section: 'Acquisition',
+              label: 'Blended CAC',
+              quarterToDate: '$42',
+              ytd: '$45',
+              previousYtd: '$51',
+              change: -0.12,
+              direction: 'lower-better',
+              benchmark: '$48',
+              status: null,
+            },
+            {
+              section: 'Acquisition',
+              label: 'MER',
+              quarterToDate: '4.3x',
+              ytd: '4.1x',
+              previousYtd: '3.7x',
+              change: 0.11,
+              direction: 'higher-better',
+              benchmark: '3.8x',
+              status: null,
+            },
+            {
+              section: 'Retention',
+              label: 'Repeat Order Share',
+              quarterToDate: '44%',
+              ytd: '41%',
+              previousYtd: '38%',
+              change: 0.08,
+              direction: 'higher-better',
+              benchmark: null,
+              status: null,
+            },
+          ],
+        })
+      }
+      if (section === 'monthly-rev') {
+        return text({
+          section: 'monthly-rev',
+          period: 'Through Dec 6',
+          rows: [
+            { month: 'Sep', partial: false, revenue: 320000, previousRevenue: 280000, orders: 4000, previousOrders: 3500, paidMedia: 72000, previousPaidMedia: 68000 },
+            { month: 'Oct', partial: false, revenue: 360000, previousRevenue: 310000, orders: 4400, previousOrders: 3900, paidMedia: 78000, previousPaidMedia: 70000 },
+            { month: 'Nov', partial: false, revenue: 490000, previousRevenue: 410000, orders: 5900, previousOrders: 5100, paidMedia: 95000, previousPaidMedia: 88000 },
+          ],
+        })
+      }
+      if (section === 'channels') {
+        return text({
+          section: 'channels',
+          labels: { revenue: 'Order Revenue' },
+          rows: [
+            { source: 'Organic Search', sessions: 42500, sessionShare: 0.38, revenue: '$184K', revenueShare: 0.34 },
+            { source: 'Paid Social', sessions: 31000, sessionShare: 0.28, revenue: '$142K', revenueShare: 0.26 },
+          ],
+        })
+      }
+    }
+    return text({ projects: [], records: [], rows: [] })
+  })
+
+  await $.session.start(SESSION)
+  await clock.advance(50)
+  await flushMicrotasks(50)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // Shopify live pulse: MTD + 30d toggle, AOV, 7d WoW (+25%), yesterday.
+  expect(await ui.find({ key: 'sales-window:30d' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /AOV/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Last 7d$/ })).toBeDefined()
+  await ui.press({ key: 'sales-window:30d' })
+  await flushMicrotasks(20)
+  expect(await ui.find({ type: 'Text', text: /^\$127,000$/ })).toBeDefined()
+
+  // Scorecard KPIs render with direction-aware color (Blended CAC -12% is success!).
+  expect(await ui.find({ type: 'Text', text: /^Through Dec 6$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\$4\.1M$/ })).toBeDefined()
+  const cacDelta = await ui.find({ type: 'Text', text: /^-12%$/ })
+  expect(cacDelta?.props.color).toBe('success')
+
+  // Monthly Revenue dual-series chart + Top Channels.
+  expect(await ui.find({ type: 'Text', text: /^Monthly Revenue$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Organic Search$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\$184K$/ })).toBeDefined()
+
+  // Expanding a Scorecard section shows all metrics and clicking a metric inserts a Claude prompt.
+  await ui.press({ key: 'sc-toggle:Acquisition' })
+  await flushMicrotasks(20)
+  expect(await ui.find({ key: 'sc-ask:Acquisition:MER' })).toBeDefined()
+  await ui.press({ key: 'sc-ask:Acquisition:MER' })
+  await flushMicrotasks(20)
+  expect(filledPrompts[0]).toContain('MER')
+  expect(filledPrompts[0]).toContain('Acme')
+
+  await ui.unmount()
+
+  // Terminal surface renders cleanly without SVG errors.
+  const termUi = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await termUi.find({ type: 'Text', text: /^Monthly Revenue$/ })).toBeDefined()
+  expect(await termUi.find({ type: 'Text', text: /^\$4\.1M$/ })).toBeDefined()
+  await termUi.unmount()
+})

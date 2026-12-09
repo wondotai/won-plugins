@@ -3,7 +3,15 @@
 /* @jsxFrag Fragment */
 import type { Elements, RenderElement } from 'claude-code'
 
-import type { ChatMessage, DriveGoalStanding, DriveTab, DriveView, Project, TeamGoal } from '../../types'
+import type {
+  ChatMessage,
+  DriveGoalStanding,
+  DriveTab,
+  DriveView,
+  Project,
+  ScorecardMetric,
+  TeamGoal,
+} from '../../types'
 import {
   accentBarSvg,
   avatarSvg,
@@ -15,14 +23,20 @@ import {
   compact,
   driveGoalStanding,
   formatDateRange,
+  formatSignedPercent,
   goalPrompt,
+  headlineScorecardMetrics,
   logoSvg,
   mastheadSvg,
   money,
   monogramSvg,
   monthDay,
+  monthlyRevenueSvg,
   monthToDate,
   personBadgeSvg,
+  salesSummary,
+  scorecardChangeTone,
+  scorecardPrompt,
   sparklineSvg,
   teamAccent,
   textSparkline,
@@ -53,6 +67,8 @@ export type PaneActions = {
   onSelectTeam: (team: string) => void | Promise<void>
   onToggleGoal: (goalId: string) => void | Promise<void>
   onToggleAllDecisions: () => void | Promise<void>
+  onToggleSalesWindow: (window: '30d' | 'mtd') => void | Promise<void>
+  onToggleScorecardSection: (section: string) => void | Promise<void>
   onSelectTab: (tab: DriveTab) => void | Promise<void>
   onAddToThread: (text: string) => void | Promise<void>
   onOpenProject: (project: Project) => void | Promise<void>
@@ -96,8 +112,9 @@ function displayHost(url: string | null | undefined): string | null {
 /** Compact Desktop widget (`placement === 'widget'`). */
 export function widgetView(kit: PaneKit, v: DriveView, actions: PaneActions): RenderElement {
   const { Box, Text, Button } = kit
-  const mtd = v.sales ? monthToDate(v.sales.days) : null
-  const rangeLabel = v.sales ? formatDateRange(v.sales.days) : null
+  const widgetSales = v.sales ? salesSummary(v.sales.days, todayUtc()) : null
+  const mtd = widgetSales ? widgetSales.mtd : null
+  const rangeLabel = widgetSales ? widgetSales.mtd.range : null
 
   return (
     <Box flexDirection="column" gap="xs" paddingX="sm" paddingY="xs">
@@ -325,13 +342,45 @@ export function paneView(
     )
   }
 
-  const mtd = v.sales ? monthToDate(v.sales.days) : null
-  const salesRange = v.sales ? (formatDateRange(v.sales.days) ?? 'Month to date') : null
-  const completeDays = v.sales ? v.sales.days.filter(day => day.day < today) : []
-  const sparkSourceDays =
-    completeDays.length >= 3 ? completeDays : (v.sales?.days ?? [])
+  const salesStats = v.sales ? salesSummary(v.sales.days, today) : null
+  const has30dWindow = Boolean(salesStats && salesStats.last30Days.length > salesStats.mtdDays.length)
+  const activeSalesWindow: 'mtd' | '30d' =
+    v.salesWindow ?? (has30dWindow && (salesStats?.mtdDays.length ?? 0) < 5 ? '30d' : 'mtd')
+  const activeSalesTotals = salesStats
+    ? activeSalesWindow === '30d'
+      ? salesStats.last30
+      : salesStats.mtd
+    : null
+  const activeSalesDays = salesStats
+    ? activeSalesWindow === '30d'
+      ? salesStats.last30Days
+      : salesStats.mtdDays
+    : []
+  const completeWindowDays = activeSalesDays.filter(day => day.day < today)
+  const sparkSourceDays = completeWindowDays.length >= 3 ? completeWindowDays : activeSalesDays
   const sparkValues = sparkSourceDays.map(day => day.netSales)
   const sparkWidth = Math.max(240, Math.min(480, bodyColumns * 9))
+
+  const scorecard = v.scorecard
+  const headlineMetrics = scorecard ? headlineScorecardMetrics(scorecard.metrics, 6) : []
+  const headlinePairs: ScorecardMetric[][] = []
+  for (let i = 0; i < headlineMetrics.length; i += 2) {
+    headlinePairs.push(headlineMetrics.slice(i, i + 2))
+  }
+  const scorecardSections = scorecard
+    ? [...new Set(scorecard.metrics.filter(m => !m.status).map(m => m.section))]
+    : []
+  const monthlySeries = scorecard
+    ? scorecard.monthly.filter(m => m.revenue !== null || m.previousRevenue !== null)
+    : []
+  const latestMonth = monthlySeries.length > 0 ? monthlySeries[monthlySeries.length - 1] : undefined
+  const monthlyCurrTotal = monthlySeries.reduce((sum, m) => sum + (m.revenue ?? 0), 0)
+  const monthlyPrevTotal = monthlySeries.reduce((sum, m) => sum + (m.previousRevenue ?? 0), 0)
+  const monthlyYoy =
+    monthlyCurrTotal > 0 && monthlyPrevTotal > 0
+      ? (monthlyCurrTotal - monthlyPrevTotal) / monthlyPrevTotal
+      : null
+  const monthlyPaidMedia = monthlySeries.reduce((sum, m) => sum + (m.paidMedia ?? 0), 0)
 
   const host = displayHost(v.card?.website)
   const isWordmark = (v.logoAspect ?? 1) >= 1.8
@@ -680,7 +729,7 @@ export function paneView(
         </Box>
       )}
 
-      {/* Sales Card (Exact Date Range + Full-Width Area Sparkline) */}
+      {/* Live Store Pulse (Shopify: MTD / 30d toggle, AOV, 7d WoW, Yesterday, Sparkline) */}
       {tab === 'data' && !v.sales && v.salesError && (
         <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="xs">
           <Text size="caption" weight="semibold" dimColor>
@@ -691,34 +740,461 @@ export function paneView(
           </Text>
         </Box>
       )}
-      {tab === 'data' && v.sales && mtd !== null && (
-        <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="sm">
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center">
-            <Text size="caption" weight="semibold" dimColor>
-              {v.sales.source}
-            </Text>
-            <Text size="caption" dimColor tabular>
-              {salesRange}
-            </Text>
+      {tab === 'data' && v.sales && salesStats && activeSalesTotals && (
+        <Box flexDirection="column" gap="sm" borderStyle="round" borderDimColor paddingX="sm" paddingY="sm">
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+            <Box flexDirection="row" alignItems="center" gap="sm">
+              <Text size="caption" weight="semibold">
+                {v.sales.source}
+              </Text>
+              <Text size="caption" dimColor tabular>
+                {activeSalesTotals.range ?? (activeSalesWindow === '30d' ? 'Last 30 days' : 'Month to date')}
+              </Text>
+            </Box>
+            {has30dWindow && (
+              <Box flexDirection="row" alignItems="center" gap="sm">
+                <Button
+                  key="sales-window:mtd"
+                  plain
+                  dimColor={activeSalesWindow !== 'mtd'}
+                  onPress={() => actions.onToggleSalesWindow('mtd')}
+                >
+                  <Text
+                    size="caption"
+                    weight={activeSalesWindow === 'mtd' ? 'semibold' : 'medium'}
+                    dimColor={activeSalesWindow !== 'mtd'}
+                  >
+                    MTD
+                  </Text>
+                </Button>
+                <Button
+                  key="sales-window:30d"
+                  plain
+                  dimColor={activeSalesWindow !== '30d'}
+                  onPress={() => actions.onToggleSalesWindow('30d')}
+                >
+                  <Text
+                    size="caption"
+                    weight={activeSalesWindow === '30d' ? 'semibold' : 'medium'}
+                    dimColor={activeSalesWindow !== '30d'}
+                  >
+                    30d
+                  </Text>
+                </Button>
+              </Box>
+            )}
           </Box>
+
           <Box flexDirection="row" justifyContent="space-between" alignItems="flex-end" gap="sm">
             <Text size="title" weight="semibold" tabular>
-              {money(mtd.netSales, v.sales.currency)}
+              {money(activeSalesTotals.netSales, v.sales.currency)}
             </Text>
-            <Text size="footnote" dimColor tabular>
-              {`${whole(mtd.orders)} orders`}
-            </Text>
+            <Box flexDirection="row" alignItems="center" gap="sm">
+              <Text size="footnote" dimColor tabular>
+                {`${whole(activeSalesTotals.orders)} orders`}
+              </Text>
+              {activeSalesTotals.aov !== null && (
+                <Text size="footnote" dimColor tabular>
+                  {`${money(activeSalesTotals.aov, v.sales.currency)} AOV`}
+                </Text>
+              )}
+            </Box>
           </Box>
+
           {sparkValues.length >= 2 &&
             (Svg ? (
               <Svg
-                source={sparklineSvg(sparkValues, sparkStroke, sparkWidth, 40)}
+                source={sparklineSvg(sparkValues, sparkStroke, sparkWidth, 42)}
                 alt={`${v.sales.source} daily net sales sparkline`}
-                height={40}
+                height={42}
               />
             ) : (
               <Text color={accent}>{textSparkline(sparkValues)}</Text>
             ))}
+
+          {(salesStats.last7d !== null || salesStats.yesterday !== null || has30dWindow) && (
+            <Box flexDirection="row" justifyContent="space-between" gap="sm">
+              {salesStats.last7d !== null && (
+                <Box flexDirection="column" gap={0} width="33%" flexGrow={1}>
+                  <Text size="caption" dimColor>
+                    Last 7d
+                  </Text>
+                  <Box flexDirection="row" alignItems="center" gap="xs">
+                    <Text size="footnote" weight="semibold" tabular>
+                      {money(salesStats.last7d.netSales, v.sales.currency)}
+                    </Text>
+                    {salesStats.last7d.deltaPct !== null && (
+                      <Text
+                        size="caption"
+                        tabular
+                        color={
+                          scorecardChangeTone(salesStats.last7d.deltaPct, 'higher-better') === 'success'
+                            ? 'success'
+                            : scorecardChangeTone(salesStats.last7d.deltaPct, 'higher-better') === 'error'
+                              ? 'error'
+                              : undefined
+                        }
+                        dimColor={scorecardChangeTone(salesStats.last7d.deltaPct, 'higher-better') === 'neutral'}
+                      >
+                        {formatSignedPercent(salesStats.last7d.deltaPct)}
+                      </Text>
+                    )}
+                  </Box>
+                </Box>
+              )}
+              {salesStats.yesterday !== null && (
+                <Box flexDirection="column" gap={0} width="33%" flexGrow={1}>
+                  <Text size="caption" dimColor>
+                    {monthDay(salesStats.yesterday.day)}
+                  </Text>
+                  <Text size="footnote" weight="semibold" tabular>
+                    {money(salesStats.yesterday.netSales, v.sales.currency)}
+                  </Text>
+                </Box>
+              )}
+              {has30dWindow && (
+                <Box flexDirection="column" gap={0} width="33%" flexGrow={1}>
+                  <Text size="caption" dimColor>
+                    {activeSalesWindow === '30d' ? 'MTD' : 'Last 30d'}
+                  </Text>
+                  <Text size="footnote" weight="semibold" tabular>
+                    {money(
+                      activeSalesWindow === '30d' ? salesStats.mtd.netSales : salesStats.last30.netSales,
+                      v.sales.currency,
+                    )}
+                  </Text>
+                </Box>
+              )}
+            </Box>
+          )}
+        </Box>
+      )}
+
+      {/* Executive Scorecard Headline KPIs (from pre-computed Scorecard Project) */}
+      {tab === 'data' && scorecard && headlinePairs.length > 0 && (
+        <Box flexDirection="column" gap="xs">
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+            <Text size="caption" weight="semibold" dimColor>
+              Scorecard
+            </Text>
+            {scorecard.period && (
+              <Text size="caption" dimColor tabular>
+                {scorecard.period}
+              </Text>
+            )}
+          </Box>
+          <Box flexDirection="column" gap="xs">
+            {headlinePairs.map((pair, rowIdx) => (
+              <Box key={`kpi-row:${rowIdx}`} flexDirection="row" gap="xs">
+                {pair.map(metric => {
+                  const tone = scorecardChangeTone(metric.change, metric.direction)
+                  const primary = metric.ytd ?? metric.quarterToDate ?? '—'
+                  const secondary =
+                    metric.ytd !== null && metric.quarterToDate !== null
+                      ? `${scorecard.labels?.quarterToDate ?? 'QTD'} ${metric.quarterToDate}`
+                      : metric.benchmark !== null
+                        ? `Benchmark ${metric.benchmark}`
+                        : null
+                  return (
+                    <Box
+                      key={`kpi:${metric.label}`}
+                      width="50%"
+                      flexGrow={1}
+                      flexDirection="column"
+                      gap={0}
+                      borderStyle="round"
+                      borderDimColor
+                      paddingX="sm"
+                      paddingY="xs"
+                    >
+                      <Button
+                        key={`kpi-ask:${metric.label}`}
+                        plain
+                        onPress={() =>
+                          actions.onAddToThread(scorecardPrompt(v.team ?? '', metric, scorecard.labels))
+                        }
+                      >
+                        <Text size="caption" dimColor wrap="truncate-end">
+                          {metric.label}
+                        </Text>
+                      </Button>
+                      <Box flexDirection="row" justifyContent="space-between" alignItems="flex-end" gap="xs">
+                        <Text size="heading" weight="semibold" tabular>
+                          {primary}
+                        </Text>
+                        {metric.change !== null && (
+                          <Text
+                            size="caption"
+                            weight="medium"
+                            tabular
+                            color={tone === 'success' ? 'success' : tone === 'error' ? 'error' : undefined}
+                            dimColor={tone === 'neutral'}
+                          >
+                            {formatSignedPercent(metric.change)}
+                          </Text>
+                        )}
+                      </Box>
+                      {secondary && (
+                        <Text size="caption" dimColor tabular wrap="truncate-end">
+                          {secondary}
+                        </Text>
+                      )}
+                    </Box>
+                  )
+                })}
+                {pair.length === 1 && <Box width="50%" flexGrow={1} />}
+              </Box>
+            ))}
+          </Box>
+        </Box>
+      )}
+
+      {/* Monthly Revenue YoY Trend (from Scorecard monthly section) */}
+      {tab === 'data' && scorecard && monthlySeries.length >= 2 && (
+        <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="sm">
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+            <Text size="caption" weight="semibold">
+              Monthly Revenue
+            </Text>
+            <Box flexDirection="row" alignItems="center" gap="sm">
+              {monthlyYoy !== null && (
+                <Text
+                  size="caption"
+                  weight="medium"
+                  tabular
+                  color={
+                    scorecardChangeTone(monthlyYoy, 'higher-better') === 'success'
+                      ? 'success'
+                      : scorecardChangeTone(monthlyYoy, 'higher-better') === 'error'
+                        ? 'error'
+                        : undefined
+                  }
+                  dimColor={scorecardChangeTone(monthlyYoy, 'higher-better') === 'neutral'}
+                >
+                  {`${formatSignedPercent(monthlyYoy)} YoY`}
+                </Text>
+              )}
+              <Text size="caption" dimColor>
+                vs prior year
+              </Text>
+            </Box>
+          </Box>
+          {Svg ? (
+            <Svg
+              source={monthlyRevenueSvg(monthlySeries, sparkStroke, sparkWidth, 56)}
+              alt="Monthly revenue compared with prior year"
+              height={56}
+            />
+          ) : (
+            <Text color={accent}>
+              {textSparkline(monthlySeries.map(m => m.revenue ?? 0))}
+            </Text>
+          )}
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+            <Text size="caption" dimColor tabular>
+              {monthlySeries[0]?.month ?? ''}
+            </Text>
+            <Box flexDirection="row" alignItems="center" gap="sm">
+              {latestMonth && latestMonth.revenue !== null && (
+                <Text size="caption" dimColor tabular>
+                  {`${latestMonth.month} ${money(latestMonth.revenue, v.sales?.currency ?? 'USD')}`}
+                </Text>
+              )}
+              {monthlyPaidMedia > 0 && (
+                <Text size="caption" dimColor tabular>
+                  {`Paid ${compact(monthlyPaidMedia)}`}
+                </Text>
+              )}
+            </Box>
+          </Box>
+        </Box>
+      )}
+
+      {/* Traffic & Attribution Sources (Top Channels) */}
+      {tab === 'data' && scorecard && scorecard.trafficSources.length > 0 && (
+        <Box flexDirection="column" gap="xs">
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+            <Text size="caption" weight="semibold" dimColor>
+              Top Channels
+            </Text>
+            <Text size="caption" dimColor>
+              {scorecard.trafficRevenueLabel ?? 'Revenue'}
+            </Text>
+          </Box>
+          <Box flexDirection="column" gap="xs">
+            {scorecard.trafficSources.slice(0, 5).map(row => (
+              <Box
+                key={`channel:${row.source}`}
+                flexDirection="row"
+                justifyContent="space-between"
+                alignItems="center"
+                gap="sm"
+              >
+                <Text size="footnote" wrap="truncate-end">
+                  {row.source}
+                </Text>
+                <Box flexDirection="row" alignItems="center" gap="sm">
+                  {row.sessions !== null && (
+                    <Text size="caption" dimColor tabular>
+                      {`${compact(row.sessions)} visits`}
+                    </Text>
+                  )}
+                  {row.revenue !== null && (
+                    <Text size="footnote" weight="medium" tabular>
+                      {row.revenue}
+                    </Text>
+                  )}
+                </Box>
+              </Box>
+            ))}
+          </Box>
+        </Box>
+      )}
+
+      {/* B2B Pipeline & Delivery Health (when present on Scorecard) */}
+      {tab === 'data' && scorecard && scorecard.pipeline.length > 0 && (
+        <Box flexDirection="column" gap="xs">
+          <Text size="caption" weight="semibold" dimColor>
+            Pipeline
+          </Text>
+          <Box flexDirection="column" gap="xs">
+            {scorecard.pipeline.map(stage => (
+              <Box
+                key={`stage:${stage.stage}`}
+                flexDirection="row"
+                justifyContent="space-between"
+                alignItems="center"
+                gap="sm"
+              >
+                <Text size="footnote" wrap="truncate-end">
+                  {stage.stage}
+                </Text>
+                <Box flexDirection="row" alignItems="center" gap="sm">
+                  <Text size="caption" dimColor tabular>
+                    {`${whole(stage.deals)} deals`}
+                  </Text>
+                  {stage.value && (
+                    <Text size="footnote" weight="medium" tabular>
+                      {stage.value}
+                    </Text>
+                  )}
+                </Box>
+              </Box>
+            ))}
+          </Box>
+        </Box>
+      )}
+
+      {tab === 'data' && scorecard && scorecard.openWork.length > 0 && (
+        <Box flexDirection="row" justifyContent="space-between" gap="sm" borderStyle="round" borderDimColor paddingX="sm" paddingY="xs">
+          {scorecard.openWork.map(item => (
+            <Box key={`work:${item.measure}`} flexDirection="column" gap={0}>
+              <Text size="caption" dimColor>
+                {item.measure}
+              </Text>
+              <Text size="footnote" weight="semibold" tabular>
+                {whole(item.tasks)}
+              </Text>
+            </Box>
+          ))}
+        </Box>
+      )}
+
+      {/* Expandable Scorecard Sections (click any section to inspect all metrics, click any metric to ask Claude) */}
+      {tab === 'data' && scorecard && scorecardSections.length > 0 && (
+        <Box flexDirection="column" gap="xs">
+          <Text size="caption" weight="semibold" dimColor>
+            All Metrics
+          </Text>
+          <Box flexDirection="column" gap="xs">
+            {scorecardSections.map(section => {
+              const rows = scorecard.metrics.filter(m => !m.status && m.section === section)
+              const isOpen = v.expandedScorecardSection === section
+              return (
+                <Box key={`sc-sec:${section}`} flexDirection="column" gap="xs">
+                  <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+                    <Button
+                      key={`sc-toggle:${section}`}
+                      plain
+                      onPress={() => actions.onToggleScorecardSection(section)}
+                    >
+                      <Text size="footnote" weight={isOpen ? 'semibold' : 'medium'}>
+                        {`${isOpen ? '▾' : '▸'} ${section}`}
+                      </Text>
+                    </Button>
+                    <Text size="caption" dimColor tabular>
+                      {String(rows.length)}
+                    </Text>
+                  </Box>
+                  {isOpen && (
+                    <Box
+                      flexDirection="column"
+                      gap="xs"
+                      borderStyle="round"
+                      borderDimColor
+                      paddingX="sm"
+                      paddingY="xs"
+                    >
+                      {rows.map(metric => {
+                        const tone = scorecardChangeTone(metric.change, metric.direction)
+                        return (
+                          <Box
+                            key={`sc-row:${section}:${metric.label}`}
+                            flexDirection="row"
+                            justifyContent="space-between"
+                            alignItems="center"
+                            gap="sm"
+                          >
+                            <Button
+                              key={`sc-ask:${section}:${metric.label}`}
+                              plain
+                              onPress={() =>
+                                actions.onAddToThread(
+                                  scorecardPrompt(v.team ?? '', metric, scorecard.labels),
+                                )
+                              }
+                            >
+                              <Text size="caption" wrap="truncate-end">
+                                {metric.label}
+                              </Text>
+                            </Button>
+                            <Box flexDirection="row" alignItems="center" gap="sm">
+                              {metric.quarterToDate && (
+                                <Text size="caption" dimColor tabular>
+                                  {metric.quarterToDate}
+                                </Text>
+                              )}
+                              {metric.ytd && (
+                                <Text size="caption" weight="semibold" tabular>
+                                  {metric.ytd}
+                                </Text>
+                              )}
+                              {metric.change !== null && (
+                                <Text
+                                  size="caption"
+                                  tabular
+                                  color={
+                                    tone === 'success'
+                                      ? 'success'
+                                      : tone === 'error'
+                                        ? 'error'
+                                        : undefined
+                                  }
+                                  dimColor={tone === 'neutral'}
+                                >
+                                  {formatSignedPercent(metric.change)}
+                                </Text>
+                              )}
+                            </Box>
+                          </Box>
+                        )
+                      })}
+                    </Box>
+                  )}
+                </Box>
+              )
+            })}
+          </Box>
         </Box>
       )}
 

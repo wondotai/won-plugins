@@ -57,6 +57,64 @@ export type TeamSales = {
   days: SalesDay[]
 }
 
+export type ScorecardMetric = {
+  section: string
+  label: string
+  quarterToDate: string | null
+  ytd: string | null
+  previousYtd: string | null
+  /** YoY change fraction (e.g. 0.14 = +14%), or null when unavailable/not comparable. */
+  change: number | null
+  direction: string | null
+  benchmark: string | null
+  status: string | null
+}
+
+export type ScorecardMonth = {
+  month: string
+  partial: boolean
+  revenue: number | null
+  previousRevenue: number | null
+  orders: number | null
+  previousOrders: number | null
+  paidMedia: number | null
+  previousPaidMedia: number | null
+}
+
+export type TrafficSourceRow = {
+  source: string
+  sessions: number | null
+  sessionShare: number | null
+  revenue: string | null
+  revenueShare: number | null
+}
+
+export type PipelineStage = {
+  stage: string
+  deals: number
+  value: string | null
+}
+
+export type OpenWorkMeasure = {
+  measure: string
+  tasks: number
+}
+
+export type TeamScorecard = {
+  period?: string
+  labels?: {
+    quarterToDate?: string
+    ytd?: string
+    previousYtd?: string
+  }
+  metrics: ScorecardMetric[]
+  monthly: ScorecardMonth[]
+  trafficSources: TrafficSourceRow[]
+  trafficRevenueLabel?: string
+  pipeline: PipelineStage[]
+  openWork: OpenWorkMeasure[]
+}
+
 export type DriveGoalStanding = 'active' | 'paused' | 'planned' | 'done'
 
 export type TeamGoal = {
@@ -174,10 +232,16 @@ export type DriveView = {
   agentAvatarDataUrl?: string
   /** Connected source names (from card or MCP list_sources). */
   sources: string[]
-  /** Month-to-date Shopify daily sales (same query as Won Code Build 28). */
+  /** Recent Shopify daily sales (trailing 35d, supporting MTD, 7d WoW, Yesterday, and 30d trend). */
   sales?: TeamSales
   /** Error text when a team has Shopify connected but the sales read failed. */
   salesError?: string
+  /** Active sparkline window on the live Shopify card ('30d' or 'mtd'). */
+  salesWindow?: '30d' | 'mtd'
+  /** Pre-computed multi-channel team Scorecard (from the team's Scorecard Project). */
+  scorecard?: TeamScorecard
+  /** Expanded Scorecard breakdown section name (e.g. 'Sales', 'Acquisition'). */
+  expandedScorecardSection?: string
   /** Open Roadmap goals (sorted active → paused → planned). */
   goals: TeamGoal[]
   /** Roadmap activity items (newest first). */

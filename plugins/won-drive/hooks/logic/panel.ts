@@ -4,12 +4,18 @@ import type {
   DriveView,
   ChatMessage,
   DriveGoalStanding,
+  OpenWorkMeasure,
+  PipelineStage,
   SalesDay,
+  ScorecardMetric,
+  ScorecardMonth,
   TeamActivity,
   TeamCard,
   TeamChat,
   TeamGoal,
   TeamSales,
+  TeamScorecard,
+  TrafficSourceRow,
 } from '../../types'
 
 /**
@@ -20,10 +26,11 @@ import type {
 export const ROADMAP_PROJECT = 'roadmap'
 export const ROADMAP_GOALS = 'goals'
 export const ROADMAP_ACTIVITY = 'activity'
+export const SCORECARD_PROJECT = 'scorecard'
 export const STORE_SOURCE = 'shopify'
 export const STORE_READ = 'shopifyql_query'
 export const STORE_DAYS_QUERY =
-  'FROM sales SHOW net_sales, orders GROUP BY day SINCE startOfMonth(0m) UNTIL today ORDER BY day'
+  'FROM sales SHOW net_sales, orders GROUP BY day SINCE -35d UNTIL today ORDER BY day'
 export const STORE_CURRENCY_READ = 'graphql_query'
 export const STORE_CURRENCY_QUERY = '{ shop { currencyCode } }'
 
@@ -342,6 +349,7 @@ export function paneTabs(v: DriveView): DriveTab[] {
   const data =
     v.sales !== undefined ||
     v.salesError !== undefined ||
+    v.scorecard !== undefined ||
     (usage != null && (usage.threads > 0 || usage.turns > 0))
   const hasWork =
     v.goals.length > 0 ||
@@ -565,12 +573,344 @@ export function readSales(answer: unknown, currency: string | null = null): Team
   return days.length === 0 ? null : { source: source ?? 'Shopify', currency, days }
 }
 
-/** Month-to-date totals across all reported days (today included). */
-export function monthToDate(days: readonly { readonly netSales: number; readonly orders: number }[]) {
-  return days.reduce(
+/** Month-to-date totals for the latest calendar month present in `days` (today included). */
+export function monthToDate(
+  days: readonly { readonly day?: string; readonly netSales: number; readonly orders: number }[],
+) {
+  const lastMonth = days[days.length - 1]?.day?.slice(0, 7)
+  const scoped =
+    lastMonth && /^\d{4}-\d{2}$/.test(lastMonth)
+      ? days.filter(d => d.day?.startsWith(lastMonth) ?? true)
+      : days
+  return scoped.reduce(
     (sum, day) => ({ netSales: sum.netSales + day.netSales, orders: sum.orders + day.orders }),
     { netSales: 0, orders: 0 },
   )
+}
+
+export type SalesSummary = {
+  mtdDays: SalesDay[]
+  mtd: { netSales: number; orders: number; aov: number | null; range: string | null }
+  last30Days: SalesDay[]
+  last30: { netSales: number; orders: number; aov: number | null; range: string | null }
+  last7d: {
+    netSales: number
+    orders: number
+    priorNetSales: number
+    deltaPct: number | null
+  } | null
+  yesterday: SalesDay | null
+}
+
+/** Computes MTD, trailing 30d, completed 7d vs prior 7d, and yesterday from daily Shopify rows. */
+export function salesSummary(days: readonly SalesDay[], todayIso: string): SalesSummary {
+  const lastDay = days[days.length - 1]?.day
+  const monthPrefix = lastDay?.slice(0, 7) ?? todayIso.slice(0, 7)
+  const mtdDays = days.filter(d => d.day.startsWith(monthPrefix))
+  const mtdTotals = monthToDate(mtdDays)
+
+  const last30Days = days.slice(-30)
+  const last30Totals = last30Days.reduce(
+    (sum, d) => ({ netSales: sum.netSales + d.netSales, orders: sum.orders + d.orders }),
+    { netSales: 0, orders: 0 },
+  )
+
+  const completed = days.filter(d => d.day < todayIso)
+  const yesterday = completed.length > 0 ? completed[completed.length - 1]! : null
+
+  let last7d: SalesSummary['last7d'] = null
+  if (completed.length >= 14) {
+    const recent = completed.slice(-7)
+    const prior = completed.slice(-14, -7)
+    const recentSales = recent.reduce((sum, d) => sum + d.netSales, 0)
+    const recentOrders = recent.reduce((sum, d) => sum + d.orders, 0)
+    const priorSales = prior.reduce((sum, d) => sum + d.netSales, 0)
+    last7d = {
+      netSales: recentSales,
+      orders: recentOrders,
+      priorNetSales: priorSales,
+      deltaPct: priorSales > 0 ? (recentSales - priorSales) / priorSales : null,
+    }
+  } else if (completed.length >= 7) {
+    const recent = completed.slice(-7)
+    last7d = {
+      netSales: recent.reduce((sum, d) => sum + d.netSales, 0),
+      orders: recent.reduce((sum, d) => sum + d.orders, 0),
+      priorNetSales: 0,
+      deltaPct: null,
+    }
+  }
+
+  return {
+    mtdDays,
+    mtd: {
+      ...mtdTotals,
+      aov: mtdTotals.orders > 0 ? mtdTotals.netSales / mtdTotals.orders : null,
+      range: formatDateRange(mtdDays),
+    },
+    last30Days,
+    last30: {
+      ...last30Totals,
+      aov: last30Totals.orders > 0 ? last30Totals.netSales / last30Totals.orders : null,
+      range: formatDateRange(last30Days),
+    },
+    last7d,
+    yesterday,
+  }
+}
+
+export type ScorecardSectionIds = {
+  scorecard?: string
+  monthly?: string
+  trafficSources?: string
+  pipeline?: string
+  openWork?: string
+}
+
+/** Matches Scorecard section IDs dynamically from `read_project` outline metadata. */
+export function findScorecardSections(outline: unknown): ScorecardSectionIds {
+  if (!isRecord(outline) || !Array.isArray(outline.sections)) return {}
+  const found: ScorecardSectionIds = {}
+  for (const raw of outline.sections) {
+    if (!isRecord(raw)) continue
+    const id = text(raw.section, 100)
+    const kind = text(raw.kind, 40)
+    if (!id || !kind) continue
+    const cols = Array.isArray(raw.columns)
+      ? raw.columns.flatMap(c => (isRecord(c) ? text(c.key, 60) ?? [] : []))
+      : []
+    const series = Array.isArray(raw.series)
+      ? raw.series.flatMap(s => (isRecord(s) ? text(s.key, 60) ?? [] : []))
+      : []
+    const keys = new Set([...cols, ...series])
+    if (!found.scorecard && kind === 'data' && keys.has('label') && (keys.has('ytd') || keys.has('quarterToDate'))) {
+      found.scorecard = id
+    } else if (
+      !found.monthly &&
+      (kind === 'chart' || kind === 'data') &&
+      (keys.has('revenue') || keys.has('previousRevenue'))
+    ) {
+      found.monthly = id
+    } else if (!found.trafficSources && kind === 'data' && keys.has('source') && (keys.has('sessions') || keys.has('revenue'))) {
+      found.trafficSources = id
+    } else if (!found.pipeline && kind === 'data' && keys.has('stage') && keys.has('deals')) {
+      found.pipeline = id
+    } else if (!found.openWork && kind === 'data' && keys.has('measure') && keys.has('tasks')) {
+      found.openWork = id
+    }
+  }
+  return found
+}
+
+const finiteNumber = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) ? value : null
+
+/** Parses pre-computed Scorecard project section responses into a clean `TeamScorecard`. */
+export function readTeamScorecard(answers: {
+  scorecard?: unknown
+  monthly?: unknown
+  trafficSources?: unknown
+  pipeline?: unknown
+  openWork?: unknown
+}): TeamScorecard | null {
+  const sc = isRecord(answers.scorecard) ? answers.scorecard : null
+  const mo = isRecord(answers.monthly) ? answers.monthly : null
+  const tr = isRecord(answers.trafficSources) ? answers.trafficSources : null
+  const pi = isRecord(answers.pipeline) ? answers.pipeline : null
+  const ow = isRecord(answers.openWork) ? answers.openWork : null
+
+  const metrics: ScorecardMetric[] =
+    sc && Array.isArray(sc.rows)
+      ? sc.rows.flatMap(raw => {
+          if (!isRecord(raw)) return []
+          const section = text(raw.section, 80) ?? 'Metrics'
+          const label = text(raw.label, 120)
+          if (!label) return []
+          return [
+            {
+              section,
+              label,
+              quarterToDate: text(raw.quarterToDate, 40),
+              ytd: text(raw.ytd, 40),
+              previousYtd: text(raw.previousYtd, 40),
+              change: finiteNumber(raw.change),
+              direction: text(raw.direction, 30),
+              benchmark: text(raw.benchmark, 40),
+              status: text(raw.status, 60),
+            },
+          ]
+        })
+      : []
+
+  const monthly: ScorecardMonth[] =
+    mo && Array.isArray(mo.rows)
+      ? mo.rows.flatMap(raw => {
+          if (!isRecord(raw)) return []
+          const month = text(raw.month, 32)
+          if (!month) return []
+          return [
+            {
+              month,
+              partial: raw.partial === true,
+              revenue: finiteNumber(raw.revenue),
+              previousRevenue: finiteNumber(raw.previousRevenue),
+              orders: finiteNumber(raw.orders),
+              previousOrders: finiteNumber(raw.previousOrders),
+              paidMedia: finiteNumber(raw.paidMedia),
+              previousPaidMedia: finiteNumber(raw.previousPaidMedia),
+            },
+          ]
+        })
+      : []
+
+  const trafficSources: TrafficSourceRow[] =
+    tr && Array.isArray(tr.rows)
+      ? tr.rows
+          .flatMap(raw => {
+            if (!isRecord(raw)) return []
+            const source = text(raw.source, 80)
+            if (!source) return []
+            return [
+              {
+                source,
+                sessions: finiteNumber(raw.sessions),
+                sessionShare: finiteNumber(raw.sessionShare),
+                revenue: text(raw.revenue, 40),
+                revenueShare: finiteNumber(raw.revenueShare),
+              },
+            ]
+          })
+          .slice(0, 6)
+      : []
+
+  const pipeline: PipelineStage[] =
+    pi && Array.isArray(pi.rows)
+      ? pi.rows
+          .flatMap(raw => {
+            if (!isRecord(raw)) return []
+            const stage = text(raw.stage, 80)
+            const deals = count(raw.deals)
+            if (!stage || deals === null) return []
+            return [{ stage, deals, value: text(raw.value, 40) }]
+          })
+          .slice(0, 8)
+      : []
+
+  const openWork: OpenWorkMeasure[] =
+    ow && Array.isArray(ow.rows)
+      ? ow.rows
+          .flatMap(raw => {
+            if (!isRecord(raw)) return []
+            const measure = text(raw.measure, 60)
+            const tasks = count(raw.tasks)
+            if (!measure || tasks === null) return []
+            return [{ measure, tasks }]
+          })
+          .slice(0, 6)
+      : []
+
+  if (
+    metrics.length === 0 &&
+    monthly.length === 0 &&
+    trafficSources.length === 0 &&
+    pipeline.length === 0 &&
+    openWork.length === 0
+  ) {
+    return null
+  }
+
+  const rawLabels = sc && isRecord(sc.labels) ? sc.labels : null
+  const trafficLabels = tr && isRecord(tr.labels) ? tr.labels : null
+  const period =
+    (sc ? text(sc.period, 80) : null) ??
+    (mo ? text(mo.period, 80) : null) ??
+    (tr ? text(tr.period, 80) : null) ??
+    undefined
+
+  return {
+    period,
+    labels: rawLabels
+      ? {
+          quarterToDate: text(rawLabels.quarterToDate, 30) ?? undefined,
+          ytd: text(rawLabels.ytd, 30) ?? undefined,
+          previousYtd: text(rawLabels.previousYtd, 30) ?? undefined,
+        }
+      : undefined,
+    metrics,
+    monthly,
+    trafficSources,
+    trafficRevenueLabel: trafficLabels ? text(trafficLabels.revenue, 40) ?? undefined : undefined,
+    pipeline,
+    openWork,
+  }
+}
+
+const HEADLINE_PATTERNS: readonly RegExp[] = [
+  /^(net\s+sales|revenue|total\s+revenue|won\s+value)$/i,
+  /^(orders|won\s+deals)$/i,
+  /^(aov|average\s+order\s+value|average\s+deal\s+size)$/i,
+  /^(paid\s+spend|paid\s+media|marketing\s+spend)$/i,
+  /^(mer|marketing\s+efficiency|blended\s+roas|blended\s+cac|win\s+rate)$/i,
+  /^(conversion\s+rate|gross\s+margin|repeat\s+order\s+share|new\s+customers|sessions)$/i,
+]
+
+/** Selects up to `max` high-signal headline KPIs from a team's Scorecard rows. */
+export function headlineScorecardMetrics(
+  metrics: readonly ScorecardMetric[],
+  max = 6,
+): ScorecardMetric[] {
+  const live = metrics.filter(m => !m.status && (m.ytd !== null || m.quarterToDate !== null))
+  if (live.length <= max) return live
+  const picked: ScorecardMetric[] = []
+  const used = new Set<string>()
+  for (const pattern of HEADLINE_PATTERNS) {
+    if (picked.length >= max) break
+    const match = live.find(m => !used.has(m.label) && pattern.test(m.label))
+    if (match) {
+      picked.push(match)
+      used.add(match.label)
+    }
+  }
+  for (const metric of live) {
+    if (picked.length >= max) break
+    if (!used.has(metric.label)) {
+      picked.push(metric)
+      used.add(metric.label)
+    }
+  }
+  return picked
+}
+
+/** Semantic tone for a YoY/WoW change fraction, respecting `higher-better` vs `lower-better`. */
+export function scorecardChangeTone(
+  change: number | null,
+  direction: string | null = 'higher-better',
+): 'success' | 'error' | 'neutral' {
+  if (change === null || !Number.isFinite(change) || Math.abs(change) < 0.005) return 'neutral'
+  if (direction === 'band' || direction === 'context') return 'neutral'
+  const favorable = direction === 'lower-better' ? change < 0 : change > 0
+  return favorable ? 'success' : 'error'
+}
+
+/** Formats a signed ratio like 0.142 -> "+14%" or -0.056 -> "-6%". */
+export function formatSignedPercent(fraction: number): string {
+  const pct = Math.round(fraction * 100)
+  if (pct === 0) return '0%'
+  return `${pct > 0 ? '+' : ''}${pct}%`
+}
+
+/** Prompt handed to Claude's composer when clicking a Scorecard metric row or card. */
+export function scorecardPrompt(
+  team: string,
+  metric: ScorecardMetric,
+  labels?: TeamScorecard['labels'],
+): string {
+  const parts = [
+    metric.quarterToDate ? `${labels?.quarterToDate ?? 'QTD'} ${metric.quarterToDate}` : null,
+    metric.ytd ? `${labels?.ytd ?? 'YTD'} ${metric.ytd}` : null,
+    metric.change !== null ? `${formatSignedPercent(metric.change)} YoY` : null,
+  ].filter(Boolean)
+  return `In Won Drive, analyze "${metric.label}" (${metric.section}) for "${team}"${parts.length > 0 ? ` (${parts.join(', ')})` : ''} — what is driving the trend and what should we focus on next? `
 }
 
 /** Whole units of the store's currency, or plain whole number when absent. */
@@ -684,6 +1024,60 @@ export function sparklineSvg(
     ? `<circle cx="${last.x}" cy="${last.y}" r="3" fill="${safeStroke}"/><circle cx="${last.x}" cy="${last.y}" r="5.5" fill="${safeStroke}" fill-opacity="0.18"/>`
     : ''
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${safeStroke}" stop-opacity="0.22"/><stop offset="100%" stop-color="${safeStroke}" stop-opacity="0.0"/></linearGradient></defs><path d="${area}" fill="url(#g)"/><polyline points="${line}" fill="none" stroke="${safeStroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>${dot}</svg>`
+}
+
+/** Dual-series monthly revenue comparison SVG (current year area + dashed prior year baseline). */
+export function monthlyRevenueSvg(
+  months: readonly ScorecardMonth[],
+  stroke = '#6366f1',
+  width = 300,
+  height = 56,
+): string {
+  const safeStroke = /^#[0-9a-f]{6}$/i.test(stroke) ? stroke : '#6366f1'
+  const valid = months.filter(m => m.revenue !== null || m.previousRevenue !== null)
+  if (valid.length < 2) return ''
+  const padX = 4
+  const padTop = 6
+  const padBottom = 5
+  const plotH = height - padTop - padBottom
+  const allVals = valid.flatMap(m => [
+    ...(m.revenue !== null ? [m.revenue] : []),
+    ...(m.previousRevenue !== null ? [m.previousRevenue] : []),
+  ])
+  const low = Math.min(0, ...allVals)
+  const high = Math.max(...allVals)
+  const span = high - low || 1
+  const xAt = (i: number) =>
+    padX + (i / (valid.length - 1)) * (width - padX * 2)
+  const yAt = (v: number) =>
+    height - padBottom - ((v - low) / span) * plotH
+
+  const prevPts = valid
+    .map((m, i) => (m.previousRevenue !== null ? `${xAt(i).toFixed(1)},${yAt(m.previousRevenue).toFixed(1)}` : null))
+    .filter((p): p is string => p !== null)
+  const currCoords = valid
+    .map((m, i) =>
+      m.revenue !== null
+        ? { x: Number(xAt(i).toFixed(1)), y: Number(yAt(m.revenue).toFixed(1)), partial: m.partial }
+        : null,
+    )
+    .filter((c): c is { x: number; y: number; partial: boolean } => c !== null)
+
+  const prevLine =
+    prevPts.length >= 2
+      ? `<polyline points="${prevPts.join(' ')}" fill="none" stroke="#94a3b8" stroke-opacity="0.55" stroke-width="1.5" stroke-dasharray="3 3" stroke-linecap="round" stroke-linejoin="round"/>`
+      : ''
+  const currLine = currCoords.map(c => `${c.x},${c.y}`).join(' ')
+  const first = currCoords[0]
+  const last = currCoords[currCoords.length - 1]
+  const area =
+    first && last
+      ? `M ${first.x} ${height - padBottom} L ${currCoords.map(c => `${c.x} ${c.y}`).join(' L ')} L ${last.x} ${height - padBottom} Z`
+      : ''
+  const dot = last
+    ? `<circle cx="${last.x}" cy="${last.y}" r="3" fill="${safeStroke}"/><circle cx="${last.x}" cy="${last.y}" r="5.5" fill="${safeStroke}" fill-opacity="0.18"/>`
+    : ''
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><defs><linearGradient id="mg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${safeStroke}" stop-opacity="0.2"/><stop offset="100%" stop-color="${safeStroke}" stop-opacity="0.0"/></linearGradient></defs>${prevLine}<path d="${area}" fill="url(#mg)"/><polyline points="${currLine}" fill="none" stroke="${safeStroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>${dot}</svg>`
 }
 
 /** Renders a sleek full-bleed cover photo (masthead) banner inside an SVG container. */

@@ -6,11 +6,13 @@ import {
   ROADMAP_ACTIVITY,
   ROADMAP_GOALS,
   ROADMAP_PROJECT,
+  SCORECARD_PROJECT,
   STORE_CURRENCY_QUERY,
   STORE_CURRENCY_READ,
   STORE_DAYS_QUERY,
   STORE_READ,
   STORE_SOURCE,
+  findScorecardSections,
   findShopifySource,
   knownChatThreads,
   mergeChatThreads,
@@ -23,6 +25,7 @@ import {
   readSourceNames,
   readTeamCard,
   readTeamCardImages,
+  readTeamScorecard,
   shownTab,
 } from './logic/panel'
 import {
@@ -119,7 +122,7 @@ const EMPTY: DriveView = {
 
 // Bump `shape` whenever DriveView fields change so old persisted state resets cleanly.
 const view = atom({ plugin: 'won-drive', key: 'view' } as const, EMPTY, {
-  shape: 'view-15',
+  shape: 'view-16',
 })
 
 function patch($: EngineInterface, fields: Partial<DriveView>): Promise<DriveView> {
@@ -613,6 +616,9 @@ async function loadTeamData(
     sources: [],
     sales: undefined,
     salesError: undefined,
+    salesWindow: undefined,
+    scorecard: undefined,
+    expandedScorecardSection: undefined,
     goals: [],
     activity: [],
     projects: [],
@@ -651,6 +657,12 @@ async function loadTeamData(
       projects.find(
         p => p.project.toLowerCase() === ROADMAP_PROJECT || p.title.toLowerCase() === ROADMAP_PROJECT,
       )?.project ?? ROADMAP_PROJECT
+    const scorecardSlug =
+      projects.find(
+        p =>
+          p.project.toLowerCase() === SCORECARD_PROJECT ||
+          p.title.toLowerCase() === SCORECARD_PROJECT,
+      )?.project ?? null
 
     const sources =
       card !== null && card.sources.length > 0
@@ -673,8 +685,41 @@ async function loadTeamData(
           : null
     const avatarNeedsAuth = Boolean(bearer && card?.agent?.portrait)
 
+    const readScorecard = async () => {
+      if (!scorecardSlug) return undefined
+      const outline = await tryMcp($, 'read_project', { team, project: scorecardSlug })
+      if (!outline) return undefined
+      const sections = findScorecardSections(outline)
+      const [scorecardRes, monthlyRes, trafficRes, pipelineRes, openWorkRes] = await Promise.all([
+        sections.scorecard
+          ? tryMcp($, 'read_project_section', { team, project: scorecardSlug, section: sections.scorecard })
+          : null,
+        sections.monthly
+          ? tryMcp($, 'read_project_section', { team, project: scorecardSlug, section: sections.monthly })
+          : null,
+        sections.trafficSources
+          ? tryMcp($, 'read_project_section', { team, project: scorecardSlug, section: sections.trafficSources })
+          : null,
+        sections.pipeline
+          ? tryMcp($, 'read_project_section', { team, project: scorecardSlug, section: sections.pipeline })
+          : null,
+        sections.openWork
+          ? tryMcp($, 'read_project_section', { team, project: scorecardSlug, section: sections.openWork })
+          : null,
+      ])
+      return (
+        readTeamScorecard({
+          scorecard: scorecardRes,
+          monthly: monthlyRes,
+          trafficSources: trafficRes,
+          pipeline: pipelineRes,
+          openWork: openWorkRes,
+        }) ?? undefined
+      )
+    }
+
     let salesError: string | undefined
-    const [goalsAnswer, activityAnswer, salesAnswer, currencyAnswer, logoImg, avatarImg] =
+    const [goalsAnswer, activityAnswer, salesAnswer, currencyAnswer, scorecard, logoImg, avatarImg] =
       await Promise.all([
         tryMcp($, 'read_project_records', {
           team,
@@ -705,6 +750,7 @@ async function loadTeamData(
               arguments: { query: STORE_CURRENCY_QUERY },
             })
           : null,
+        readScorecard(),
         logoUrl ? fetchImageDataUrl($, logoUrl, bearer, MAX_LOGO_B64) : null,
         avatarUrl
           ? fetchImageDataUrl($, avatarUrl, avatarNeedsAuth ? bearer : null, MAX_AVATAR_B64)
@@ -727,6 +773,7 @@ async function loadTeamData(
       sources,
       sales,
       salesError: sales === undefined ? salesError : undefined,
+      scorecard,
       goals,
       activity,
       projects,
@@ -1085,6 +1132,15 @@ export const register: Register = (on, rawOptions) => {
       },
       onToggleAllDecisions: async () => {
         await update($, view, now => ({ ...now, showAllDecisions: !now.showAllDecisions }))
+      },
+      onToggleSalesWindow: async (window: '30d' | 'mtd') => {
+        await patch($, { salesWindow: window })
+      },
+      onToggleScorecardSection: async (section: string) => {
+        await update($, view, now => ({
+          ...now,
+          expandedScorecardSection: now.expandedScorecardSection === section ? undefined : section,
+        }))
       },
       onSelectTab: async (tab: DriveTab) => {
         const picked = await patch($, { tab, chatLimit: undefined })
