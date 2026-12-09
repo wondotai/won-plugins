@@ -324,6 +324,7 @@ function chatMessage(value: unknown, depth: number): ChatMessage[] {
   const lastReplyAtRaw = depth === 0 ? text(value.lastReplyAt, 40) : null
   const lastReplyAt =
     lastReplyAtRaw !== null && !Number.isNaN(Date.parse(lastReplyAtRaw)) ? lastReplyAtRaw : undefined
+  const replyToken = depth === 0 ? (text(value.replyToken, 180) ?? undefined) : undefined
   return [
     {
       at,
@@ -334,6 +335,7 @@ function chatMessage(value: unknown, depth: number): ChatMessage[] {
       ...(value.edited === true ? { edited: true } : {}),
       ...(value.mentionsSelf === true ? { mentionsSelf: true } : {}),
       ...(links.length > 0 ? { links } : {}),
+      ...(replyToken !== undefined ? { replyToken } : {}),
       replies: Math.max(count(value.replies) ?? 0, thread.length),
       ...(repliers.length > 0 ? { repliers } : {}),
       ...(lastReplyAt !== undefined ? { lastReplyAt } : {}),

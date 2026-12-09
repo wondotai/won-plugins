@@ -78,6 +78,7 @@ export type PaneActions = {
   onEnablePanelChat: () => void | Promise<void>
   onCancelPanelChat: () => void | Promise<void>
   onSendChat: (typed: string) => void | Promise<void>
+  onReplyChat: (parentAt: string, replyToken: string, typed: string) => void | Promise<void>
 }
 
 /** What the pane is drawn with besides the view: the sentence for a person whose Slack is not connected. */
@@ -284,23 +285,36 @@ export function paneView(
           )}
         </Box>
 
-        {!isReply && message.replies > 0 && (
+        {!isReply && (message.replies > 0 || (v.chat?.writes && Boolean(message.replyToken))) && (
           <Box flexDirection="row" alignItems="center" gap="sm">
             <Button
               key={`chat-thread:${message.at}`}
               plain
+              dimColor={message.replies === 0}
               onPress={() => actions.onToggleThread(message.at)}
             >
-              <Text size="caption" weight="medium" color={isOpen ? undefined : 'ide'} dimColor={isOpen} tabular>
-                {isOpen ? 'Hide replies' : repliesLabel}
+              <Text
+                size="caption"
+                weight={message.replies > 0 ? 'medium' : undefined}
+                color={message.replies > 0 && !isOpen ? 'ide' : undefined}
+                dimColor={isOpen || message.replies === 0}
+                tabular
+              >
+                {isOpen
+                  ? message.replies > 0
+                    ? 'Hide replies'
+                    : 'Cancel reply'
+                  : message.replies > 0
+                    ? repliesLabel
+                    : 'Reply'}
               </Text>
             </Button>
-            {!isOpen && message.repliers && message.repliers.length > 0 && (
+            {!isOpen && message.replies > 0 && message.repliers && message.repliers.length > 0 && (
               <Text size="caption" dimColor>
                 {message.repliers.join(', ')}
               </Text>
             )}
-            {!isOpen && message.lastReplyAt && (
+            {!isOpen && message.replies > 0 && message.lastReplyAt && (
               <Text size="caption" dimColor tabular>
                 {chatTime(message.lastReplyAt, now)}
               </Text>
@@ -335,7 +349,53 @@ export function paneView(
                 chatGrouped(message.thread[index - 1], reply),
               ),
             )}
-            {v.chat?.slackUrl && <Link href={v.chat.slackUrl} label="Reply in Slack" />}
+            {v.chat?.writes && v.panelChatReady && message.replyToken ? (
+              <Box flexDirection="column" gap="xs">
+                <Input
+                  key={`chat-reply-input:${message.at}:${v.chatReplySent ?? 0}`}
+                  placeholder={`Reply to ${message.author}…`}
+                  submitLabel="Reply"
+                  rows={2}
+                  onSubmit={typed => actions.onReplyChat(message.at, message.replyToken!, typed)}
+                />
+                {v.chatReplySending && (
+                  <Text size="caption" dimColor>
+                    Sending reply…
+                  </Text>
+                )}
+                {v.chatReplyError && (
+                  <Text size="caption" color="error">
+                    {v.chatReplyError}
+                  </Text>
+                )}
+              </Box>
+            ) : v.chat?.writes && !v.panelChatReady && message.replyToken ? (
+              <Box flexDirection="column" gap="xs">
+                {v.panelAuthUrl ? (
+                  <Box flexDirection="row" alignItems="center" gap="sm">
+                    <Link href={v.panelAuthUrl} label="Approve in Drive" />
+                    <Button key={`panel-auth-cancel-thread:${message.at}`} plain dimColor onPress={actions.onCancelPanelChat}>
+                      <Text size="caption" dimColor>
+                        Cancel
+                      </Text>
+                    </Button>
+                  </Box>
+                ) : (
+                  <Button key={`panel-auth-thread:${message.at}`} plain dimColor onPress={actions.onEnablePanelChat}>
+                    <Text size="caption" dimColor>
+                      Enable chat to reply in threads
+                    </Text>
+                  </Button>
+                )}
+                {v.panelAuthError && (
+                  <Text size="caption" color="error">
+                    {v.panelAuthError}
+                  </Text>
+                )}
+              </Box>
+            ) : v.chat?.slackUrl ? (
+              <Link href={v.chat.slackUrl} label="Reply in Slack" />
+            ) : null}
           </Box>
         )}
       </Box>

@@ -163,6 +163,8 @@ export type ChatMessage = {
   mentionsSelf?: boolean
   /** Safe external HTTPS links from a human message. */
   links?: ChatLink[]
+  /** Signed opaque token bound to this root message's thread for human-only panel thread replies. */
+  replyToken?: string
   /** How many replies the message has in Slack. */
   replies: number
   /** Up to four display names of people who replied in this thread. */
@@ -258,6 +260,12 @@ export type DriveView = {
   chatSending?: boolean
   /** Messages sent from the pane this session: each gives the field a new address, which empties it. */
   chatSent?: number
+  /** Why the last thread reply was not sent. */
+  chatReplyError?: string
+  /** A thread reply is being sent. */
+  chatReplySending?: boolean
+  /** Thread replies sent this session: increments to clear the inline reply field on success. */
+  chatReplySent?: number
   /** How many recent chat messages to show (defaults to 6 so header, tabs, messages, and composer fit together). */
   chatLimit?: number
   /** The message whose replies are shown in the pane, by the time it was written. */

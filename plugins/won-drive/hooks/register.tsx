@@ -122,7 +122,7 @@ const EMPTY: DriveView = {
 
 // Bump `shape` whenever DriveView fields change so old persisted state resets cleanly.
 const view = atom({ plugin: 'won-drive', key: 'view' } as const, EMPTY, {
-  shape: 'view-16',
+  shape: 'view-17',
 })
 
 function patch($: EngineInterface, fields: Partial<DriveView>): Promise<DriveView> {
@@ -597,6 +597,62 @@ async function sendChat($: EngineInterface, typed: string): Promise<void> {
   }
 }
 
+/** Sends a human-typed reply directly inside a Slack thread using the plugin-private panel token and signed replyToken. */
+async function replyChat(
+  $: EngineInterface,
+  parentAt: string,
+  replyToken: string,
+  typed: string,
+): Promise<void> {
+  const body = typed.trim()
+  const shown = await read($, view)
+  const team = shown.team
+  if (body === '' || !team || !replyToken || shown.chatReplySending || !shown.chat?.writes || !shown.panelChatReady) {
+    return
+  }
+  await patch($, { chatReplySending: true, chatReplyError: undefined })
+  try {
+    const token = await readPanelChatToken($)
+    if (!token) {
+      await patch($, { panelChatReady: false, chatReplyError: 'Enable chat in the panel to reply in threads.' })
+      return
+    }
+    const res = await $.http.fetch(PANEL_CHANNEL_POST_URL, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ team, text: body, replyToken }),
+    })
+    if (res.status === 401) {
+      await $.store.set(PANEL_TOKEN_KEY, '')
+      await patch($, {
+        panelChatReady: false,
+        chatReplyError: 'Panel chat sign-in expired. Click Enable chat to reconnect.',
+      })
+      return
+    }
+    if (!res.ok) {
+      let message = 'Could not send reply.'
+      try {
+        const err = JSON.parse(res.text) as { error?: unknown }
+        if (typeof err.error === 'string' && err.error.trim() !== '') message = err.error
+      } catch {
+        // ignore non-JSON body
+      }
+      await patch($, { chatReplyError: message })
+      return
+    }
+    await update($, view, now => ({ ...now, chatReplySent: (now.chatReplySent ?? 0) + 1 }))
+    await refreshChat($, team, { expandAt: parentAt })
+  } catch (error) {
+    await patch($, { chatReplyError: reason(error) })
+  } finally {
+    await patch($, { chatReplySending: false })
+  }
+}
+
 /** Loads a team's full Build 28 panel: card, sources, MTD Shopify sales, Roadmap goals & activity, Projects. */
 async function loadTeamData(
   $: EngineInterface,
@@ -628,6 +684,8 @@ async function loadTeamData(
     chatNote: undefined,
     chatError: undefined,
     chatSending: false,
+    chatReplyError: undefined,
+    chatReplySending: false,
     chatLimit: undefined,
     expandedChatAt: undefined,
   })
@@ -1153,6 +1211,7 @@ export const register: Register = (on, rawOptions) => {
         const updated = await update($, view, now => ({
           ...now,
           expandedChatAt: now.expandedChatAt === at ? undefined : at,
+          chatReplyError: undefined,
         }))
         if (updated.expandedChatAt === at && updated.team) {
           const target = updated.chat?.messages.find(message => message.at === at)
@@ -1175,6 +1234,8 @@ export const register: Register = (on, rawOptions) => {
         await cancelPanelChatAuth($)
       },
       onSendChat: (typed: string) => sendChat($, typed),
+      onReplyChat: (parentAt: string, replyToken: string, typed: string) =>
+        replyChat($, parentAt, replyToken, typed),
       onAddToThread: async (text: string) => {
         await $.prompt.fill({ text, mode: 'insert' })
       },

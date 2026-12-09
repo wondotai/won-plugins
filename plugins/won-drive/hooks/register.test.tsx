@@ -1448,3 +1448,108 @@ test('data tab renders Shopify MTD/30d pulse, Scorecard KPIs, monthly YoY chart,
   expect(await termUi.find({ type: 'Text', text: /^\$4\.1M$/ })).toBeDefined()
   await termUi.unmount()
 })
+
+test('inline thread replies send replyToken through the panel endpoint and refresh the expanded thread', async ($, on) => {
+  const calls: { tool: string; args?: Record<string, unknown> }[] = []
+  const httpCalls: { url: string; method?: string; headers?: Record<string, string>; body?: string }[] = []
+  const stored = new Map<string, string>([['panel_chat_token', 'p'.repeat(43)]])
+  let replied = false
+  let refuseNext = false
+
+  const clock = chatSession(
+    on,
+    () =>
+      text(
+        CHANNEL(
+          [
+            {
+              at: '2026-12-07T10:00:00.000Z',
+              author: 'Ana',
+              text: 'Should we ship today?',
+              replyToken: '9999999999999.root1.sig',
+              replies: replied ? 2 : 1,
+              thread: [
+                { at: '2026-12-07T10:05:00.000Z', author: 'Ava', agent: true, text: 'Ready to ship.' },
+                ...(replied
+                  ? [{ at: '2026-12-07T10:06:00.000Z', author: 'Me', text: 'Confirmed, shipping now!' }]
+                  : []),
+              ],
+            },
+            {
+              at: '2026-12-07T11:00:00.000Z',
+              author: 'Ben',
+              text: 'Fresh top-level message with zero replies',
+              replyToken: '9999999999999.root2.sig',
+              replies: 0,
+              thread: [],
+            },
+          ],
+          { sends: false, writes: true },
+        ),
+      ),
+    calls,
+    undefined,
+    [],
+    stored,
+  )
+  on('store.set', (_, e) => {
+    stored.set(e.key, String(e.value))
+    return { value: undefined }
+  })
+  on('http.fetch', (_, e) => {
+    const headers = (e.init?.headers ?? {}) as Record<string, string>
+    const body = typeof e.init?.body === 'string' ? e.init.body : undefined
+    httpCalls.push({ url: e.url, method: e.init?.method, headers, body })
+    if (e.url.endsWith('/api/connected-apps/channel/post')) {
+      if (refuseNext) {
+        refuseNext = false
+        return { value: { status: 400, ok: false, headers: {}, text: JSON.stringify({ error: 'This thread link expired.' }) } }
+      }
+      replied = true
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ team: 'Acme', sent: true }) } }
+    }
+    return { value: { status: 404, ok: false, headers: {}, text: '{}' } }
+  })
+
+  await $.session.start(SESSION)
+  await clock.advance(50)
+  await flushMicrotasks(40)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // Zero-reply message exposes subtle Reply button to start a new thread.
+  expect(await ui.find({ key: 'chat-thread:2026-12-07T11:00:00.000Z' })).toBeDefined()
+
+  // Expand existing thread -> shows inline reply input bound to that thread's replyToken.
+  await ui.press({ key: 'chat-thread:2026-12-07T10:00:00.000Z' })
+  await flushMicrotasks(20)
+  expect(await ui.find({ key: 'chat-reply-input:2026-12-07T10:00:00.000Z:0' })).toBeDefined()
+
+  // Refused reply preserves the input key and renders the error inline.
+  refuseNext = true
+  await ui.input({ key: 'chat-reply-input:2026-12-07T10:00:00.000Z:0', text: 'Retry me' })
+  await flushMicrotasks(40)
+  expect(await ui.find({ type: 'Text', text: /This thread link expired\./ })).toBeDefined()
+  expect(await ui.find({ key: 'chat-reply-input:2026-12-07T10:00:00.000Z:0' })).toBeDefined()
+
+  // Successful thread reply posts replyToken to /api/connected-apps/channel/post, clears input, and refreshes expandAt.
+  await ui.input({ key: 'chat-reply-input:2026-12-07T10:00:00.000Z:0', text: 'Confirmed, shipping now!' })
+  await flushMicrotasks(40)
+  const postCall = httpCalls.filter(c => c.url.endsWith('/api/connected-apps/channel/post')).at(-1)
+  expect(postCall).toMatchObject({
+    method: 'POST',
+    headers: { authorization: `Bearer ${'p'.repeat(43)}` },
+    body: JSON.stringify({
+      team: 'Acme',
+      text: 'Confirmed, shipping now!',
+      replyToken: '9999999999999.root1.sig',
+    }),
+  })
+  expect(calls.filter(c => c.tool === 'read_team_channel').at(-1)?.args).toMatchObject({
+    expandAt: '2026-12-07T10:00:00.000Z',
+  })
+  expect(await ui.find({ key: 'chat-reply-input:2026-12-07T10:00:00.000Z:1' })).toBeDefined()
+  expect(await ui.find({ type: 'Markdown', text: /^Confirmed, shipping now!$/ })).toBeDefined()
+  expect(calls.filter(c => c.tool === 'post_team_channel')).toHaveLength(0)
+
+  await ui.unmount()
+})
