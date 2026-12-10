@@ -301,8 +301,6 @@ export type DriveView = {
   chatLimit?: number
   /** The message whose replies are shown in the pane, by the time it was written. */
   expandedChatAt?: string
-  /** True when this panel holds a plugin-isolated human chat send token in `$.store`. */
-  panelChatReady?: boolean
   /** Browser approval URL while enabling human-only panel chat sending. */
   panelAuthUrl?: string
   /** Error while enabling panel chat sending. */

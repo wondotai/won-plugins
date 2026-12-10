@@ -596,7 +596,7 @@ async function startPanelChatAuth($: EngineInterface): Promise<void> {
           watch.cancel()
           panelAuthWatch = undefined
           await $.store.set(PANEL_TOKEN_KEY, pollData.token)
-          await patch($, { panelChatReady: true, panelAuthUrl: undefined, panelAuthError: undefined })
+          await patch($, { panelAuthUrl: undefined, panelAuthError: undefined })
           return
         }
         if (pollData.status === 'expired' || pollData.status === 'full' || pollRes.status >= 400) {
@@ -627,17 +627,15 @@ async function sendChat($: EngineInterface, typed: string): Promise<void> {
   const body = typed.trim()
   const shown = await read($, view)
   const team = shown.team
-  const viaMcp = Boolean(shown.chat?.sends && shown.chat.writes)
-  const viaPanel = Boolean(!viaMcp && shown.chat?.writes && shown.panelChatReady)
-  if (body === '' || !team || shown.chatSending || (!viaMcp && !viaPanel)) return
+  if (body === '' || !team || shown.chatSending || !shown.chat?.writes) return
   await patch($, { chatSending: true, chatError: undefined })
   try {
-    if (viaMcp) {
+    if (shown.chat.sends) {
       await callMcp($, SEND_TOOL, { team, text: body })
     } else {
       const token = await readPanelChatToken($)
       if (!token) {
-        await patch($, { panelChatReady: false, chatError: 'Enable chat in the panel to send messages.' })
+        await patch($, { chatError: 'Enable chat in the panel to send messages.' })
         return
       }
       const res = await $.http.fetch(PANEL_CHANNEL_POST_URL, {
@@ -651,7 +649,6 @@ async function sendChat($: EngineInterface, typed: string): Promise<void> {
       if (res.status === 401) {
         await $.store.set(PANEL_TOKEN_KEY, '')
         await patch($, {
-          panelChatReady: false,
           chatError: 'Panel chat sign-in expired. Click Enable chat to reconnect.',
         })
         return
@@ -687,14 +684,14 @@ async function replyChat(
   const body = typed.trim()
   const shown = await read($, view)
   const team = shown.team
-  if (body === '' || !team || !replyToken || shown.chatReplySending || !shown.chat?.writes || !shown.panelChatReady) {
+  if (body === '' || !team || !replyToken || shown.chatReplySending || !shown.chat?.writes) {
     return
   }
   await patch($, { chatReplySending: true, chatReplyError: undefined })
   try {
     const token = await readPanelChatToken($)
     if (!token) {
-      await patch($, { panelChatReady: false, chatReplyError: 'Enable chat in the panel to reply in threads.' })
+      await patch($, { chatReplyError: 'Enable chat in the panel to reply in threads.' })
       return
     }
     const res = await $.http.fetch(PANEL_CHANNEL_POST_URL, {
@@ -708,7 +705,6 @@ async function replyChat(
     if (res.status === 401) {
       await $.store.set(PANEL_TOKEN_KEY, '')
       await patch($, {
-        panelChatReady: false,
         chatReplyError: 'Panel chat sign-in expired. Click Enable chat to reconnect.',
       })
       return
@@ -1215,9 +1211,8 @@ export const register: Register = (on, rawOptions) => {
   }).catch(($, e, next) => (next.called ? undefined : next(e)))
 
   on('session.start', async ($, e, next) => {
-    const [darkMode, panelToken] = await Promise.all([
+    const [darkMode] = await Promise.all([
       readDarkMode($),
-      readPanelChatToken($),
       $.command.register({
         name: 'drive',
         description: 'Open your Won Drive team panel',
@@ -1228,7 +1223,7 @@ export const register: Register = (on, rawOptions) => {
         argumentHint: '[what to build or edit]',
       }),
     ])
-    await patch($, { darkMode, panelChatReady: panelToken !== null })
+    await patch($, { darkMode })
     await loadHeal($).catch(() => undefined)
 
     // Non-blocking auto-open on launch (single-team accounts and matched repos).
@@ -1460,8 +1455,11 @@ export const register: Register = (on, rawOptions) => {
       return widgetView(kit, v, actions)
     }
 
+    // A restored pane can render without replaying session.start.
+    const panelChatReady = shownTab(v) === 'chat' && v.chat?.writes === true && (await readPanelChatToken($)) !== null
     return paneView(kit, v, e.props.bodyColumns ?? 48, actions, {
       connectSlack: CHAT_CONNECT_SLACK,
+      panelChatReady,
     })
   })
 }

@@ -1496,14 +1496,15 @@ test('data tab is one YTD chart over one YTD · QTD · MTD table, then channels 
   await termUi.unmount()
 })
 
-test('inline thread replies send replyToken through the panel endpoint and refresh the expanded thread', async ($, on) => {
+test('a restored pane uses saved chat approval and sends replies through the panel endpoint', async ($, on) => {
   const calls: { tool: string; args?: Record<string, unknown> }[] = []
   const httpCalls: { url: string; method?: string; headers?: Record<string, string>; body?: string }[] = []
   const stored = new Map<string, string>([['panel_chat_token', 'p'.repeat(43)]])
   let replied = false
   let refuseNext = false
+  let approvalExpired = false
 
-  const clock = chatSession(
+  chatSession(
     on,
     () =>
       text(
@@ -1548,6 +1549,7 @@ test('inline thread replies send replyToken through the panel endpoint and refre
     const body = typeof e.init?.body === 'string' ? e.init.body : undefined
     httpCalls.push({ url: e.url, method: e.init?.method, headers, body })
     if (e.url.endsWith('/api/connected-apps/channel/post')) {
+      if (approvalExpired) return { value: { status: 401, ok: false, headers: {}, text: '{}' } }
       if (refuseNext) {
         refuseNext = false
         return { value: { status: 400, ok: false, headers: {}, text: JSON.stringify({ error: 'This thread link expired.' }) } }
@@ -1558,11 +1560,12 @@ test('inline thread replies send replyToken through the panel endpoint and refre
     return { value: { status: 404, ok: false, headers: {}, text: '{}' } }
   })
 
-  await $.session.start(SESSION)
-  await clock.advance(50)
-  await flushMicrotasks(40)
-
+  // A restored pane can load without session.start replaying in this session.
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  await flushMicrotasks(40)
+  expect(await ui.find({ key: 'chat-input:0' })).toBeDefined()
+  expect(await ui.find({ key: 'panel-auth-start' })).toBeUndefined()
   // Zero-reply message exposes subtle Reply button to start a new thread.
   expect(await ui.find({ key: 'chat-thread:2026-12-07T11:00:00.000Z' })).toBeDefined()
 
@@ -1597,6 +1600,12 @@ test('inline thread replies send replyToken through the panel endpoint and refre
   expect(await ui.find({ key: 'chat-reply-input:2026-12-07T10:00:00.000Z:1' })).toBeDefined()
   expect(await ui.find({ type: 'Markdown', text: /^Confirmed, shipping now!$/ })).toBeDefined()
   expect(calls.filter(c => c.tool === 'post_team_channel')).toHaveLength(0)
+
+  approvalExpired = true
+  await ui.input({ key: 'chat-input:0', text: 'An unsent update' })
+  await flushMicrotasks(40)
+  expect(await ui.find({ key: 'panel-auth-start' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Panel chat sign-in expired/ })).toBeDefined()
 
   await ui.unmount()
 })

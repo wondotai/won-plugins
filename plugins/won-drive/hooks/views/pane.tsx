@@ -88,9 +88,9 @@ export type PaneActions = {
   onReplyChat: (parentAt: string, replyToken: string, typed: string) => void | Promise<void>
 }
 
-/** What the pane is drawn with besides the view: the sentence for a person whose Slack is not connected. */
 export type PaneFacts = {
   connectSlack: string
+  panelChatReady: boolean
 }
 
 const STANDING_GLYPH: Record<DriveGoalStanding, string> = {
@@ -184,7 +184,7 @@ export function paneView(
   const chatLimit = v.chatLimit ?? DEFAULT_CHAT_COUNT
   const shownChat = chatMessages.slice(-chatLimit)
   const hiddenChatCount = Math.max(0, chatMessages.length - shownChat.length)
-  const canSendChat = Boolean(v.chat && v.chat.writes && (v.chat.sends || v.panelChatReady))
+  const canSendChat = Boolean(v.chat && v.chat.writes && (v.chat.sends || facts.panelChatReady))
   const now = Date.now()
 
   const renderMessage = (
@@ -356,7 +356,7 @@ export function paneView(
                 chatGrouped(message.thread[index - 1], reply),
               ),
             )}
-            {v.chat?.writes && v.panelChatReady && message.replyToken ? (
+            {v.chat?.writes && facts.panelChatReady && message.replyToken ? (
               <Box flexDirection="column" gap="xs">
                 <Input
                   key={`chat-reply-input:${message.at}:${v.chatReplySent ?? 0}`}
@@ -376,7 +376,7 @@ export function paneView(
                   </Text>
                 )}
               </Box>
-            ) : v.chat?.writes && !v.panelChatReady && message.replyToken ? (
+            ) : v.chat?.writes && !facts.panelChatReady && message.replyToken ? (
               <Box flexDirection="column" gap="xs">
                 {v.panelAuthUrl ? (
                   <Box flexDirection="row" alignItems="center" gap="sm">
@@ -786,7 +786,7 @@ export function paneView(
             onSubmit={actions.onSendChat}
           />
         )}
-        {v.chat && v.chat.writes && !v.chat.sends && !v.panelChatReady && (
+        {v.chat && v.chat.writes && !v.chat.sends && !facts.panelChatReady && (
           <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="xs">
             {v.panelAuthUrl ? (
               <>
