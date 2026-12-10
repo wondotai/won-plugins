@@ -269,8 +269,8 @@ test('full Build 28 panel parity across terminal and desktop surfaces (MCP-only 
 
     // Sales MTD: 10000 + 14500 + 12000 + 18500 = $55,000, orders = 635, exact date range Nov 1–4
     expect(await ui.find({ type: 'Text', text: /^\$55,000$/ }), `${surface}: net sales`).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^635 orders$/ }), `${surface}: orders`).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^Nov 1–4$/ }), `${surface}: date range`).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^635$/ }), `${surface}: orders`).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^Through Nov 4$/ }), `${surface}: through`).toBeDefined()
 
     // Desktop gets <Svg> hero + area sparkline; terminal gets Unicode block sparkline.
     if (surface === 'desktop') {
@@ -810,7 +810,7 @@ test('MCP read_team_card loads cover photo, logo, avatar, and renamed Shopify st
   expect((await ui.findAll({ type: 'Svg' })).length).toBeGreaterThanOrEqual(4)
   expect(await ui.find({ type: 'Link' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^\$90,000$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^Dec 1–7$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Through Dec 7$/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1304,7 +1304,7 @@ test('pane keeps native scrolling unlocked with equal-width tabs and progressive
   await ui.unmount()
 })
 
-test('data tab renders Shopify MTD/30d pulse, Scorecard KPIs, monthly YoY chart, channels, and expandable metric sections', async ($, on) => {
+test('data tab is one YTD chart over one YTD · QTD · MTD table, then channels and expandable metric sections', async ($, on) => {
   const filledPrompts: string[] = []
   const clock = mock.clock(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -1464,22 +1464,19 @@ test('data tab renders Shopify MTD/30d pulse, Scorecard KPIs, monthly YoY chart,
   await flushMicrotasks(50)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  // Shopify live pulse: MTD + 30d toggle, AOV, 7d WoW (+25%), yesterday.
-  expect(await ui.find({ key: 'sales-window:30d' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /AOV/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^Last 7d$/ })).toBeDefined()
-  await ui.press({ key: 'sales-window:30d' })
-  await flushMicrotasks(20)
+  // One table: Net Sales YTD with its chart, then store and Scorecard measures as YTD · QTD · MTD.
+  expect(await ui.find({ key: 'sales-window:30d' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^Last 7d$/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^Scorecard$/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^Net Sales YTD$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^\$127,000$/ })).toBeDefined()
-
-  // Scorecard KPIs render with direction-aware color (Blended CAC -12% is success!).
-  expect(await ui.find({ type: 'Text', text: /^Through Dec 6$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Through Dec 8$/ })).toBeDefined()
+  expect(await ui.find({ key: 'metric-ask:Shopify:AOV' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^\$4\.1M$/ })).toBeDefined()
   const cacDelta = await ui.find({ type: 'Text', text: /^-12%$/ })
   expect(cacDelta?.props.color).toBe('success')
 
-  // Monthly Revenue dual-series chart + Top Channels.
-  expect(await ui.find({ type: 'Text', text: /^Monthly Revenue$/ })).toBeDefined()
+  // Top Channels stay below the table.
   expect(await ui.find({ type: 'Text', text: /^Organic Search$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^\$184K$/ })).toBeDefined()
 
@@ -1496,7 +1493,7 @@ test('data tab renders Shopify MTD/30d pulse, Scorecard KPIs, monthly YoY chart,
 
   // Terminal surface renders cleanly without SVG errors.
   const termUi = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await termUi.find({ type: 'Text', text: /^Monthly Revenue$/ })).toBeDefined()
+  expect(await termUi.find({ type: 'Text', text: /^Net Sales YTD$/ })).toBeDefined()
   expect(await termUi.find({ type: 'Text', text: /^\$4\.1M$/ })).toBeDefined()
   await termUi.unmount()
 })

@@ -1143,7 +1143,7 @@ export const register: Register = (on, rawOptions) => {
       return { text: 'Won Drive panel is disabled in plugin settings (panel: off).' }
     }
     const requested = (e.args ?? '').trim()
-    const opened = await $.ui.open({ id: PANE, title: TITLE, focus: true })
+    const opened = await $.ui.open({ id: PANE, title: TITLE })
     const panes = await $.ui.panes().catch(() => [])
     const isPresent = opened.isPlaced || panes.some(p => p.id === PANE)
     if (!isPresent) {
@@ -1201,7 +1201,7 @@ export const register: Register = (on, rawOptions) => {
 
     const { Box, Text, Button } = $.ui.resolve(e)
     return barView({ Box, Text, Button }, v, async () => {
-      const opened = await $.ui.open({ id: PANE, title: TITLE, focus: true })
+      const opened = await $.ui.open({ id: PANE, title: TITLE })
       if (opened.isPlaced) await patch($, { paneOpen: true })
     })
   })
@@ -1237,9 +1237,6 @@ export const register: Register = (on, rawOptions) => {
       },
       onToggleAllDecisions: async () => {
         await update($, view, now => ({ ...now, showAllDecisions: !now.showAllDecisions }))
-      },
-      onToggleSalesWindow: async (window: '30d' | 'mtd') => {
-        await patch($, { salesWindow: window })
       },
       onToggleScorecardSection: async (section: string) => {
         await update($, view, now => ({

@@ -1492,3 +1492,58 @@ export function goalPrompt(
   ]
   return `${lines.join('\n')}\n`
 }
+
+/** Running net sales from Jan 1 through `asOf`, and over the same days a year before, one value per day. */
+export function ytdNetSalesSeries(
+  sales: TeamSales,
+  asOf: string,
+): { current: number[]; prior: number[] } {
+  const year = Number(asOf.slice(0, 4))
+  const running = (days: readonly SalesDay[], from: string, to: string) => {
+    let total = 0
+    return days
+      .filter(day => day.day >= from && day.day <= to)
+      .sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0))
+      .map(day => (total += day.netSales))
+  }
+  return {
+    current: running(sales.days, `${year}-01-01`, asOf),
+    prior: running(sales.priorDays ?? [], `${year - 1}-01-01`, sameDayPriorYear(asOf)),
+  }
+}
+
+/** This year's running total as a filled line over last year's as a dashed line, on one scale. */
+export function ytdCompareSvg(
+  current: readonly number[],
+  prior: readonly number[],
+  stroke = '#6366f1',
+  width = 300,
+  height = 64,
+): string {
+  const safeStroke = /^#[0-9a-f]{6}$/i.test(stroke) ? stroke : '#6366f1'
+  const padX = 4
+  const padTop = 6
+  const padBottom = 4
+  const steps = Math.max(current.length, prior.length, 2) - 1
+  const high = Math.max(1, ...current, ...prior)
+  const xAt = (i: number) => padX + (i / steps) * (width - padX * 2)
+  const yAt = (v: number) => height - padBottom - (Math.max(0, v) / high) * (height - padTop - padBottom)
+  const points = (values: readonly number[]) =>
+    values.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ')
+  const priorLine =
+    prior.length >= 2
+      ? `<polyline points="${points(prior)}" fill="none" stroke="#94a3b8" stroke-opacity="0.6" stroke-width="1.5" stroke-dasharray="3 3" stroke-linecap="round" stroke-linejoin="round"/>`
+      : ''
+  const lastIndex = current.length - 1
+  const last = lastIndex >= 0 ? { x: xAt(lastIndex).toFixed(1), y: yAt(current[lastIndex]!).toFixed(1) } : null
+  const currentLine =
+    current.length >= 2
+      ? `<path d="M ${xAt(0).toFixed(1)} ${height - padBottom} L ${current
+          .map((v, i) => `${xAt(i).toFixed(1)} ${yAt(v).toFixed(1)}`)
+          .join(' L ')} L ${last!.x} ${height - padBottom} Z" fill="url(#yg)"/><polyline points="${points(current)}" fill="none" stroke="${safeStroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`
+      : ''
+  const dot = last
+    ? `<circle cx="${last.x}" cy="${last.y}" r="3" fill="${safeStroke}"/><circle cx="${last.x}" cy="${last.y}" r="5.5" fill="${safeStroke}" fill-opacity="0.18"/>`
+    : ''
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><defs><linearGradient id="yg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${safeStroke}" stop-opacity="0.2"/><stop offset="100%" stop-color="${safeStroke}" stop-opacity="0"/></linearGradient></defs>${priorLine}${currentLine}${dot}</svg>`
+}

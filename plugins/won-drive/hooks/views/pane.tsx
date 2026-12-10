@@ -46,6 +46,8 @@ import {
   whole,
   paneTabs,
   shownTab,
+  ytdCompareSvg,
+  ytdNetSalesSeries,
   type PeriodMetricRow,
 } from '../logic/panel'
 
@@ -71,7 +73,6 @@ export type PaneActions = {
   onSelectTeam: (team: string) => void | Promise<void>
   onToggleGoal: (goalId: string) => void | Promise<void>
   onToggleAllDecisions: () => void | Promise<void>
-  onToggleSalesWindow: (window: '30d' | 'mtd') => void | Promise<void>
   onToggleScorecardSection: (section: string) => void | Promise<void>
   onSelectTab: (tab: DriveTab) => void | Promise<void>
   onAddToThread: (text: string) => void | Promise<void>
@@ -406,42 +407,61 @@ export function paneView(
     )
   }
 
-  const salesStats = v.sales ? salesSummary(v.sales.days, today) : null
-  const has30dWindow = Boolean(salesStats && salesStats.last30Days.length > salesStats.mtdDays.length)
-  const activeSalesWindow: 'mtd' | '30d' =
-    v.salesWindow ?? (has30dWindow && (salesStats?.mtdDays.length ?? 0) < 5 ? '30d' : 'mtd')
-  const activeSalesTotals = salesStats
-    ? activeSalesWindow === '30d'
-      ? salesStats.last30
-      : salesStats.mtd
-    : null
-  const activeSalesDays = salesStats
-    ? activeSalesWindow === '30d'
-      ? salesStats.last30Days
-      : salesStats.mtdDays
-    : []
-  const completeWindowDays = activeSalesDays.filter(day => day.day < today)
-  const sparkSourceDays = completeWindowDays.length >= 3 ? completeWindowDays : activeSalesDays
-  const sparkValues = sparkSourceDays.map(day => day.netSales)
   const sparkWidth = Math.max(240, Math.min(480, bodyColumns * 9))
 
   const scorecard = v.scorecard
   const shopifyMetrics = v.sales ? shopifyPeriodMetrics(v.sales, today) : { asOf: null, rows: [] }
-  const headlineMetrics = scorecard ? headlineScorecardMetrics(scorecard.metrics, 6) : []
+  const storeLabels = new Set(shopifyMetrics.rows.map(row => row.label.toLowerCase()))
+  const dataRows: PeriodMetricRow[] = [
+    ...shopifyMetrics.rows,
+    ...(scorecard ? headlineScorecardMetrics(scorecard.metrics, 6) : [])
+      .map(scorecardToPeriodRow)
+      .filter(row => !storeLabels.has(row.label.toLowerCase())),
+  ]
+  const lead = dataRows[0]
+  const ytdSeries = v.sales && shopifyMetrics.asOf ? ytdNetSalesSeries(v.sales, shopifyMetrics.asOf) : null
+  const leadValue =
+    ytdSeries && v.sales && ytdSeries.current.length > 0
+      ? money(ytdSeries.current[ytdSeries.current.length - 1]!, v.sales.currency)
+      : (lead?.ytd ?? null)
   const scorecardSections = scorecard
     ? [...new Set(scorecard.metrics.filter(m => !m.status).map(m => m.section))]
     : []
   const monthlySeries = scorecard
     ? scorecard.monthly.filter(m => m.revenue !== null || m.previousRevenue !== null)
     : []
-  const latestMonth = monthlySeries.length > 0 ? monthlySeries[monthlySeries.length - 1] : undefined
-  const monthlyCurrTotal = monthlySeries.reduce((sum, m) => sum + (m.revenue ?? 0), 0)
-  const monthlyPrevTotal = monthlySeries.reduce((sum, m) => sum + (m.previousRevenue ?? 0), 0)
-  const monthlyYoy =
-    monthlyCurrTotal > 0 && monthlyPrevTotal > 0
-      ? (monthlyCurrTotal - monthlyPrevTotal) / monthlyPrevTotal
-      : null
-  const monthlyPaidMedia = monthlySeries.reduce((sum, m) => sum + (m.paidMedia ?? 0), 0)
+  const ytdChart =
+    ytdSeries && ytdSeries.current.length >= 2
+      ? ytdCompareSvg(ytdSeries.current, ytdSeries.prior, sparkStroke, sparkWidth, 64)
+      : monthlySeries.length >= 2
+        ? monthlyRevenueSvg(monthlySeries, sparkStroke, sparkWidth, 64)
+        : null
+  const throughLabel = shopifyMetrics.asOf
+    ? `Through ${monthDay(shopifyMetrics.asOf)}`
+    : (scorecard?.period ?? null)
+
+  const toneColor = (change: number | null, direction: string | null) => {
+    const tone = scorecardChangeTone(change, direction)
+    return tone === 'success' ? 'success' : tone === 'error' ? 'error' : undefined
+  }
+
+  const renderPeriodValue = (value: string | null, change: number | null, direction: string | null) => (
+    <Box flexDirection="row" alignItems="center" gap="xs" width="33%" flexGrow={1}>
+      <Text size="footnote" weight="semibold" tabular>
+        {value ?? '—'}
+      </Text>
+      {change !== null && (
+        <Text
+          size="caption"
+          tabular
+          color={toneColor(change, direction)}
+          dimColor={scorecardChangeTone(change, direction) === 'neutral'}
+        >
+          {formatSignedPercent(change)}
+        </Text>
+      )}
+    </Box>
+  )
 
   const renderPeriodCell = (
     periodLabel: string,
@@ -864,7 +884,6 @@ export function paneView(
         </Box>
       )}
 
-      {/* Live Store Pulse (Shopify: MTD / 30d toggle, AOV, 7d WoW, Yesterday, Sparkline) */}
       {tab === 'data' && !v.sales && v.salesError && (
         <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="xs">
           <Text size="caption" weight="semibold" dimColor>
@@ -875,234 +894,69 @@ export function paneView(
           </Text>
         </Box>
       )}
-      {tab === 'data' && v.sales && salesStats && activeSalesTotals && (
+
+      {/* One table: the lead measure's YTD with its chart, then every measure as YTD · QTD · MTD, each against last year */}
+      {tab === 'data' && lead && (
         <Box flexDirection="column" gap="sm" borderStyle="round" borderDimColor paddingX="sm" paddingY="sm">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-            <Box flexDirection="row" alignItems="center" gap="sm">
-              <Text size="caption" weight="semibold">
-                {v.sales.source}
-              </Text>
-              <Text size="caption" dimColor tabular>
-                {activeSalesTotals.range ?? (activeSalesWindow === '30d' ? 'Last 30 days' : 'Month to date')}
-              </Text>
-            </Box>
-            {has30dWindow && (
-              <Box flexDirection="row" alignItems="center" gap="sm">
-                <Button
-                  key="sales-window:mtd"
-                  plain
-                  dimColor={activeSalesWindow !== 'mtd'}
-                  onPress={() => actions.onToggleSalesWindow('mtd')}
-                >
-                  <Text
-                    size="caption"
-                    weight={activeSalesWindow === 'mtd' ? 'semibold' : 'medium'}
-                    dimColor={activeSalesWindow !== 'mtd'}
-                  >
-                    MTD
-                  </Text>
-                </Button>
-                <Button
-                  key="sales-window:30d"
-                  plain
-                  dimColor={activeSalesWindow !== '30d'}
-                  onPress={() => actions.onToggleSalesWindow('30d')}
-                >
-                  <Text
-                    size="caption"
-                    weight={activeSalesWindow === '30d' ? 'semibold' : 'medium'}
-                    dimColor={activeSalesWindow !== '30d'}
-                  >
-                    30d
-                  </Text>
-                </Button>
-              </Box>
-            )}
-          </Box>
-
-          <Box flexDirection="row" justifyContent="space-between" alignItems="flex-end" gap="sm">
-            <Text size="title" weight="semibold" tabular>
-              {money(activeSalesTotals.netSales, v.sales.currency)}
-            </Text>
-            <Box flexDirection="row" alignItems="center" gap="sm">
-              <Text size="footnote" dimColor tabular>
-                {`${whole(activeSalesTotals.orders)} orders`}
-              </Text>
-              {activeSalesTotals.aov !== null && (
-                <Text size="footnote" dimColor tabular>
-                  {`${money(activeSalesTotals.aov, v.sales.currency)} AOV`}
-                </Text>
-              )}
-            </Box>
-          </Box>
-
-          {sparkValues.length >= 2 &&
-            (Svg ? (
-              <Svg
-                source={sparklineSvg(sparkValues, sparkStroke, sparkWidth, 42)}
-                alt={`${v.sales.source} daily net sales sparkline`}
-                height={42}
-              />
-            ) : (
-              <Text color={accent}>{textSparkline(sparkValues)}</Text>
-            ))}
-
-          {(salesStats.last7d !== null || salesStats.yesterday !== null || has30dWindow) && (
-            <Box flexDirection="row" justifyContent="space-between" gap="sm">
-              {salesStats.last7d !== null && (
-                <Box flexDirection="column" gap={0} width="33%" flexGrow={1}>
-                  <Text size="caption" dimColor>
-                    Last 7d
-                  </Text>
-                  <Box flexDirection="row" alignItems="center" gap="xs">
-                    <Text size="footnote" weight="semibold" tabular>
-                      {money(salesStats.last7d.netSales, v.sales.currency)}
-                    </Text>
-                    {salesStats.last7d.deltaPct !== null && (
-                      <Text
-                        size="caption"
-                        tabular
-                        color={
-                          scorecardChangeTone(salesStats.last7d.deltaPct, 'higher-better') === 'success'
-                            ? 'success'
-                            : scorecardChangeTone(salesStats.last7d.deltaPct, 'higher-better') === 'error'
-                              ? 'error'
-                              : undefined
-                        }
-                        dimColor={scorecardChangeTone(salesStats.last7d.deltaPct, 'higher-better') === 'neutral'}
-                      >
-                        {formatSignedPercent(salesStats.last7d.deltaPct)}
-                      </Text>
-                    )}
-                  </Box>
-                </Box>
-              )}
-              {salesStats.yesterday !== null && (
-                <Box flexDirection="column" gap={0} width="33%" flexGrow={1}>
-                  <Text size="caption" dimColor>
-                    {monthDay(salesStats.yesterday.day)}
-                  </Text>
-                  <Text size="footnote" weight="semibold" tabular>
-                    {money(salesStats.yesterday.netSales, v.sales.currency)}
-                  </Text>
-                </Box>
-              )}
-              {has30dWindow && (
-                <Box flexDirection="column" gap={0} width="33%" flexGrow={1}>
-                  <Text size="caption" dimColor>
-                    {activeSalesWindow === '30d' ? 'MTD' : 'Last 30d'}
-                  </Text>
-                  <Text size="footnote" weight="semibold" tabular>
-                    {money(
-                      activeSalesWindow === '30d' ? salesStats.mtd.netSales : salesStats.last30.netSales,
-                      v.sales.currency,
-                    )}
-                  </Text>
-                </Box>
-              )}
-            </Box>
-          )}
-        </Box>
-      )}
-
-      {/* Universal Shopify Store Metrics: YTD · QTD · MTD with YoY % on every metric (works Day 1 with no Scorecard) */}
-      {tab === 'data' && shopifyMetrics.rows.length > 0 && (
-        <Box flexDirection="column" gap="xs">
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-            <Text size="caption" weight="semibold" dimColor>
-              {v.sales?.source ?? 'Store'}
-            </Text>
-            {shopifyMetrics.asOf && (
-              <Text size="caption" dimColor tabular>
-                {`Through ${monthDay(shopifyMetrics.asOf)}`}
-              </Text>
-            )}
-          </Box>
-          <Box flexDirection="column" gap="xs">
-            {shopifyMetrics.rows.map(row => renderPeriodMetricCard(row, 'shop-kpi', true))}
-          </Box>
-        </Box>
-      )}
-
-      {/* Executive Scorecard Headline KPIs (universal YTD · QTD · MTD + YoY % across all channels) */}
-      {tab === 'data' && scorecard && headlineMetrics.length > 0 && (
-        <Box flexDirection="column" gap="xs">
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-            <Text size="caption" weight="semibold" dimColor>
-              Scorecard
-            </Text>
-            {scorecard.period && (
-              <Text size="caption" dimColor tabular>
-                {scorecard.period}
-              </Text>
-            )}
-          </Box>
-          <Box flexDirection="column" gap="xs">
-            {headlineMetrics.map(metric =>
-              renderPeriodMetricCard(scorecardToPeriodRow(metric), 'kpi', true, scorecard.labels),
-            )}
-          </Box>
-        </Box>
-      )}
-
-      {/* Monthly Revenue YoY Trend (from Scorecard monthly section) */}
-      {tab === 'data' && scorecard && monthlySeries.length >= 2 && (
-        <Box flexDirection="column" gap="xs" borderStyle="round" borderDimColor paddingX="sm" paddingY="sm">
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
             <Text size="caption" weight="semibold">
-              Monthly Revenue
+              {`${lead.label} YTD`}
             </Text>
-            <Box flexDirection="row" alignItems="center" gap="sm">
-              {monthlyYoy !== null && (
-                <Text
-                  size="caption"
-                  weight="medium"
-                  tabular
-                  color={
-                    scorecardChangeTone(monthlyYoy, 'higher-better') === 'success'
-                      ? 'success'
-                      : scorecardChangeTone(monthlyYoy, 'higher-better') === 'error'
-                        ? 'error'
-                        : undefined
-                  }
-                  dimColor={scorecardChangeTone(monthlyYoy, 'higher-better') === 'neutral'}
-                >
-                  {`${formatSignedPercent(monthlyYoy)} YoY`}
-                </Text>
-              )}
-              <Text size="caption" dimColor>
-                vs prior year
+            {throughLabel && (
+              <Text size="caption" dimColor tabular>
+                {throughLabel}
               </Text>
-            </Box>
+            )}
           </Box>
-          {Svg ? (
-            <Svg
-              source={monthlyRevenueSvg(monthlySeries, sparkStroke, sparkWidth, 56)}
-              alt="Monthly revenue compared with prior year"
-              height={56}
-            />
-          ) : (
-            <Text color={accent}>
-              {textSparkline(monthlySeries.map(m => m.revenue ?? 0))}
+          <Box flexDirection="row" alignItems="flex-end" gap="sm">
+            <Text size="title" weight="semibold" tabular>
+              {leadValue ?? '—'}
             </Text>
-          )}
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-            <Text size="caption" dimColor tabular>
-              {monthlySeries[0]?.month ?? ''}
-            </Text>
-            <Box flexDirection="row" alignItems="center" gap="sm">
-              {latestMonth && latestMonth.revenue !== null && (
-                <Text size="caption" dimColor tabular>
-                  {`${latestMonth.month} ${money(latestMonth.revenue, v.sales?.currency ?? 'USD')}`}
-                </Text>
-              )}
-              {monthlyPaidMedia > 0 && (
-                <Text size="caption" dimColor tabular>
-                  {`Paid ${compact(monthlyPaidMedia)}`}
-                </Text>
-              )}
-            </Box>
+            {lead.ytdChange !== null && (
+              <Text
+                size="footnote"
+                weight="medium"
+                tabular
+                color={toneColor(lead.ytdChange, lead.direction)}
+                dimColor={scorecardChangeTone(lead.ytdChange, lead.direction) === 'neutral'}
+              >
+                {formatSignedPercent(lead.ytdChange)}
+              </Text>
+            )}
           </Box>
+          {ytdChart &&
+            (Svg ? (
+              <Svg source={ytdChart} alt={`${lead.label} year to date against last year`} height={64} />
+            ) : (
+              <Text color={accent}>{textSparkline(ytdSeries?.current ?? [])}</Text>
+            ))}
+          <Box flexDirection="row" justifyContent="space-between" gap="xs">
+            {(['YTD', 'QTD', 'MTD'] as const).map(period => (
+              <Box key={`period-head:${period}`} width="33%" flexGrow={1}>
+                <Text size="caption" dimColor>
+                  {period}
+                </Text>
+              </Box>
+            ))}
+          </Box>
+          {dataRows.map(row => (
+            <Box key={`metric:${row.section}:${row.label}`} flexDirection="column" gap={0}>
+              <Button
+                key={`metric-ask:${row.section}:${row.label}`}
+                plain
+                onPress={() => actions.onAddToThread(periodMetricPrompt(v.team ?? '', row, scorecard?.labels))}
+              >
+                <Text size="caption" dimColor wrap="truncate-end">
+                  {row.label}
+                </Text>
+              </Button>
+              <Box flexDirection="row" justifyContent="space-between" gap="xs">
+                {renderPeriodValue(row.ytd, row.ytdChange, row.direction)}
+                {renderPeriodValue(row.qtd, row.qtdChange, row.direction)}
+                {renderPeriodValue(row.mtd, row.mtdChange, row.direction)}
+              </Box>
+            </Box>
+          ))}
         </Box>
       )}
 
@@ -1199,9 +1053,6 @@ export function paneView(
       {/* Expandable Scorecard Sections (click any section to inspect all metrics, click any metric to ask Claude) */}
       {tab === 'data' && scorecard && scorecardSections.length > 0 && (
         <Box flexDirection="column" gap="xs">
-          <Text size="caption" weight="semibold" dimColor>
-            All Metrics
-          </Text>
           <Box flexDirection="column" gap="xs">
             {scorecardSections.map(section => {
               const rows = scorecard.metrics.filter(m => !m.status && m.section === section)
