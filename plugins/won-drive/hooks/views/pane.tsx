@@ -46,7 +46,8 @@ import {
   whole,
   paneTabs,
   shownTab,
-  ytdCompareSvg,
+  monthlyBarsSvg,
+  monthlyNetSales,
   ytdNetSalesSeries,
   type PeriodMetricRow,
 } from '../logic/panel'
@@ -430,11 +431,12 @@ export function paneView(
   const monthlySeries = scorecard
     ? scorecard.monthly.filter(m => m.revenue !== null || m.previousRevenue !== null)
     : []
+  const months = v.sales && shopifyMetrics.asOf ? monthlyNetSales(v.sales, shopifyMetrics.asOf) : []
   const ytdChart =
-    ytdSeries && ytdSeries.current.length >= 2
-      ? ytdCompareSvg(ytdSeries.current, ytdSeries.prior, sparkStroke, sparkWidth, 64)
+    months.length >= 1 && months.some(m => m.current > 0)
+      ? monthlyBarsSvg(months, sparkStroke, sparkWidth, 96)
       : monthlySeries.length >= 2
-        ? monthlyRevenueSvg(monthlySeries, sparkStroke, sparkWidth, 64)
+        ? monthlyRevenueSvg(monthlySeries, sparkStroke, sparkWidth, 96)
         : null
   const throughLabel = shopifyMetrics.asOf
     ? `Through ${monthDay(shopifyMetrics.asOf)}`
@@ -884,7 +886,7 @@ export function paneView(
           </Box>
           {ytdChart &&
             (Svg ? (
-              <Svg source={ytdChart} alt={`${lead.label} year to date against last year`} height={64} />
+              <Svg source={ytdChart} alt={`${lead.label} by month against last year`} height={96} />
             ) : (
               <Text color={accent}>{textSparkline(ytdSeries?.current ?? [])}</Text>
             ))}

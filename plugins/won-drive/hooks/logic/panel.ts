@@ -1583,3 +1583,59 @@ export function sourceLogoFile(source: string, logos: readonly ProviderLogoEntry
   }
   return best?.file ?? null
 }
+
+/** Net sales for each month from January through `asOf`'s month, this year and the same months a year before (to the same day). */
+export function monthlyNetSales(
+  sales: TeamSales,
+  asOf: string,
+): { month: string; current: number; prior: number | null }[] {
+  const year = Number(asOf.slice(0, 4))
+  const lastMonth = Number(asOf.slice(5, 7))
+  const priorAsOf = sameDayPriorYear(asOf)
+  const hasPrior = (sales.priorDays ?? []).length > 0
+  const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  return Array.from({ length: lastMonth }, (_, i) => {
+    const mm = String(i + 1).padStart(2, '0')
+    const sum = (days: readonly SalesDay[], prefix: string, to: string) =>
+      days.filter(day => day.day.startsWith(prefix) && day.day <= to).reduce((total, day) => total + day.netSales, 0)
+    return {
+      month: names[i]!,
+      current: sum(sales.days, `${year}-${mm}`, asOf),
+      prior: hasPrior ? sum(sales.priorDays ?? [], `${year - 1}-${mm}`, priorAsOf) : null,
+    }
+  })
+}
+
+/** One pair of bars a month: this year in the team color, last year in grey behind it, with the month's initial under each. */
+export function monthlyBarsSvg(
+  months: readonly { month: string; current: number; prior: number | null }[],
+  stroke = '#6366f1',
+  width = 300,
+  height = 96,
+  labelColor = '#94a3b8',
+): string {
+  const fill = /^#[0-9a-f]{6}$/i.test(stroke) ? stroke : '#6366f1'
+  const label = /^#[0-9a-f]{6}$/i.test(labelColor) ? labelColor : '#94a3b8'
+  if (months.length === 0) return ''
+  const labelH = 14
+  const top = 3
+  const plotH = height - labelH - top - 2
+  const high = Math.max(1, ...months.map(m => Math.max(m.current, m.prior ?? 0)))
+  const slot = width / months.length
+  const barW = Math.max(3, Math.min(22, slot * 0.36))
+  const bars = months
+    .map((m, i) => {
+      const cx = slot * i + slot / 2
+      const h = (v: number) => Math.max(v > 0 ? 1 : 0, (v / high) * plotH)
+      const prior =
+        m.prior !== null
+          ? `<rect x="${(cx - barW - 1).toFixed(1)}" y="${(top + plotH - h(m.prior)).toFixed(1)}" width="${barW.toFixed(1)}" height="${h(m.prior).toFixed(1)}" rx="2" fill="${label}" fill-opacity="0.45"/>`
+          : ''
+      const currentX = m.prior !== null ? cx + 1 : cx - barW / 2
+      const current = `<rect x="${currentX.toFixed(1)}" y="${(top + plotH - h(m.current)).toFixed(1)}" width="${barW.toFixed(1)}" height="${h(m.current).toFixed(1)}" rx="2" fill="${fill}"/>`
+      const text = `<text x="${cx.toFixed(1)}" y="${height - 2}" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="10" fill="${label}">${escapeXml(m.month.slice(0, 1))}</text>`
+      return prior + current + text
+    })
+    .join('')
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">${bars}</svg>`
+}

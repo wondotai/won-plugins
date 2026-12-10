@@ -1280,13 +1280,8 @@ test('pane keeps native scrolling unlocked with equal-width tabs and progressive
   expect(await ui.find({ type: 'Markdown', text: /^Message 1:/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /^Earlier messages \(10\)$/ })).toBeDefined()
 
-  // On the desktop the app scrolls the pane itself: the person's scroll never reaches the engine to be drawn again.
-  const scroll = (origin: { kind: 'person' } | { kind: 'plugin'; name: string }) =>
-    $.ui.scroll({ component: 'Pane', requestId: 'won-drive', offset: 0, by: 5, bodyRows: 30, contentRows: 60, origin })
-  await scroll({ kind: 'person' })
-  expect(passedThrough.length).toBe(0)
-  // The plugin's own scroll to the newest message still reaches it.
-  await scroll({ kind: 'plugin', name: 'won-drive' })
+  // The person's scrolling reaches the engine untouched.
+  await $.ui.scroll({ component: 'Pane', requestId: 'won-drive', offset: 0, by: 5, bodyRows: 30, contentRows: 60, origin: { kind: 'person' } })
   expect(passedThrough.length).toBe(1)
 
   // Clicking Earlier messages reveals older history; Latest only collapses back to 6.

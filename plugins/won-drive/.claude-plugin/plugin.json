@@ -1,6 +1,6 @@
 {
   "name": "won-drive",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "description": "Won Drive team panel, whole-Project building & editing (save_project, draft_project), repository auto-linking, fail-closed team lock, the team's Slack channel in the panel, Shopify MTD sparkline, Roadmap goals and decisions, and optional staff usage reporting.",
   "author": {
     "name": "Won",
