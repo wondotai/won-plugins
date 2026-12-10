@@ -500,7 +500,7 @@ async function noteThrownBack($: EngineInterface, from: number, to: number): Pro
       heal.level = 1
       heal.exhausted = true
     }
-    await patch($, { headerLevel: heal.level, teamPickerOpen: false })
+    await patch($, { headerLevel: heal.level })
   }
   await $.store
     .set(SCROLL_HEAL_KEY, { level: heal.level, exhausted: heal.exhausted, thrown: heal.thrown })
@@ -1368,6 +1368,7 @@ export const register: Register = (on, rawOptions) => {
       Box: table.Box,
       Text: table.Text,
       Button: table.Button,
+      Select: table.Select,
       Link: table.Link,
       Input: table.Input,
       Markdown: table.Markdown,
@@ -1377,11 +1378,7 @@ export const register: Register = (on, rawOptions) => {
 
     const actions = {
       onRefresh: () => load($, options, { background: false }),
-      onToggleTeamPicker: async () => {
-        await update($, view, now => ({ ...now, teamPickerOpen: !now.teamPickerOpen }))
-      },
       onSelectTeam: async (team: string) => {
-        if (v.teamPickerOpen) await patch($, { teamPickerOpen: false })
         if (!team || team === v.team) return
         await $.store.set(TEAM_KEY, team)
         await loadTeamData($, team, options)

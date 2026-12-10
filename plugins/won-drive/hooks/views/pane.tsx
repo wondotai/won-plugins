@@ -64,7 +64,7 @@ const DEFAULT_CHAT_COUNT = 6
 
 export type PaneKit = Pick<
   Elements['terminal'],
-  'Box' | 'Text' | 'Button' | 'Link' | 'Input' | 'Markdown'
+  'Box' | 'Text' | 'Button' | 'Select' | 'Link' | 'Input' | 'Markdown'
 > & {
   Svg?: Elements['desktop']['Svg']
 }
@@ -72,7 +72,6 @@ export type PaneKit = Pick<
 export type PaneActions = {
   onRefresh: () => void | Promise<void>
   onSelectTeam: (team: string) => void | Promise<void>
-  onToggleTeamPicker: () => void | Promise<void>
   onToggleGoal: (goalId: string) => void | Promise<void>
   onToggleAllDecisions: () => void | Promise<void>
   onToggleScorecardSection: (section: string) => void | Promise<void>
@@ -171,7 +170,7 @@ export function paneView(
   actions: PaneActions,
   facts: PaneFacts,
 ): RenderElement {
-  const { Box, Text, Button, Link, Input, Markdown, Svg } = kit
+  const { Box, Text, Button, Select, Link, Input, Markdown, Svg } = kit
   const accent = teamAccent(v.card?.accent, v.darkMode)
   const sparkStroke = accent ?? '#818cf8'
   const today = todayUtc()
@@ -589,46 +588,32 @@ export function paneView(
     )
   }
 
-  // Header level: 1 whole, 2 without the cover photo, 3 text alone with the team controls at the foot.
+  // Header level: 1 whole, 2 without the cover photo, 3 with text-only branding.
   const headerLevel = v.headerLevel ?? 1
   const HeaderSvg = headerLevel < 3 ? Svg : undefined
-  const hasTeams = v.teams.length > 1
   const showsTeamName = !HeaderSvg || !v.logoDataUrl || !isWordmark
-
-  const teamControls = (
-    <Box flexDirection="row" alignItems="center" gap="sm">
-      {hasTeams && (
-        <Button key="team-switch" plain dimColor onPress={actions.onToggleTeamPicker}>
-          <Text size="caption" dimColor>
-            {v.teamPickerOpen ? 'Teams ▴' : 'Teams ▾'}
-          </Text>
-        </Button>
-      )}
-      <Button key="refresh" plain dimColor onPress={actions.onRefresh}>
-        <Text size="caption" dimColor>
-          {v.status === 'idle' ? 'Load' : '↻'}
-        </Text>
-      </Button>
-    </Box>
-  )
-
-  const teamList =
-    hasTeams && v.teamPickerOpen ? (
-      <Box flexDirection="row" flexWrap="wrap" gap="sm" borderStyle="round" borderDimColor paddingX="sm" paddingY="xs">
-        {v.teams.map(name => (
-          <Button key={`team:${name}`} plain dimColor={name !== v.team} onPress={() => actions.onSelectTeam(name)}>
-            <Text size="caption" weight={name === v.team ? 'semibold' : 'medium'} dimColor={name !== v.team}>
-              {name}
-            </Text>
-          </Button>
-        ))}
-      </Box>
-    ) : null
 
   const frozenHeader = (
     <Box flexDirection="column" gap="sm" flexShrink={0}>
-      {/* Cover photo + brand header; the team switcher and refresh sit at the brand row's end */}
       <Box flexDirection="column" gap="sm">
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+          <Box flexDirection="row" alignItems="center">
+            {v.teams.length > 1 && (
+              <Select
+                key="team-select"
+                options={v.teams.map(name => ({ label: name, value: name }))}
+                value={v.team}
+                onSelect={actions.onSelectTeam}
+              />
+            )}
+          </Box>
+          <Button key="refresh" plain dimColor onPress={actions.onRefresh}>
+            <Text size="caption" dimColor>
+              {v.status === 'idle' ? 'Load' : '↻'}
+            </Text>
+          </Button>
+        </Box>
+
         {headerLevel === 1 && Svg && v.mastheadDataUrl ? (
           <Svg
             source={mastheadSvg(v.mastheadDataUrl, sparkWidth, 76)}
@@ -675,28 +660,24 @@ export function paneView(
             </Box>
           </Box>
 
-          <Box flexDirection="row" alignItems="center" gap="md">
-            {v.card?.agent && (
-              <Box flexDirection="row" alignItems="center" gap="xs">
-                {HeaderSvg && v.agentAvatarDataUrl ? (
-                  <HeaderSvg
-                    source={avatarSvg(v.agentAvatarDataUrl, 26)}
-                    alt={v.card.agent.name}
-                    width={26}
-                    height={26}
-                  />
-                ) : v.card.agent.avatar && !v.card.agent.avatar.startsWith('/') ? (
-                  <Text size="body">{v.card.agent.avatar}</Text>
-                ) : null}
-                <Text size="caption" dimColor>
-                  {v.card.agent.name}
-                </Text>
-              </Box>
-            )}
-            {headerLevel < 3 && teamControls}
-          </Box>
+          {v.card?.agent && (
+            <Box flexDirection="row" alignItems="center" gap="xs">
+              {HeaderSvg && v.agentAvatarDataUrl ? (
+                <HeaderSvg
+                  source={avatarSvg(v.agentAvatarDataUrl, 26)}
+                  alt={v.card.agent.name}
+                  width={26}
+                  height={26}
+                />
+              ) : v.card.agent.avatar && !v.card.agent.avatar.startsWith('/') ? (
+                <Text size="body">{v.card.agent.avatar}</Text>
+              ) : null}
+              <Text size="caption" dimColor>
+                {v.card.agent.name}
+              </Text>
+            </Box>
+          )}
         </Box>
-        {headerLevel < 3 && teamList}
       </Box>
 
       {/* Switcher: full-width equal-column Cupertino segmented rail — active pill fills its exact equal-width cell */}
@@ -1252,14 +1233,6 @@ export function paneView(
         </Box>
       ) : (
         nonChatBody
-      )}
-      {headerLevel === 3 && (
-        <Box flexDirection="column" gap="sm" flexShrink={0}>
-          <Box flexDirection="row" justifyContent="flex-end" alignItems="center">
-            {teamControls}
-          </Box>
-          {teamList}
-        </Box>
       )}
     </Box>
   )

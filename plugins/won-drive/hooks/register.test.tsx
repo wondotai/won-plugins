@@ -267,9 +267,7 @@ test('full Build 28 panel parity across terminal and desktop surfaces (MCP-only 
     await ui.press({ key: 'refresh' })
 
     // Multi-team accounts get a compact team switcher; single-team clients never see one.
-    expect(await ui.find({ key: 'team-switch' }), `${surface}: multi-team switcher`).toBeDefined()
-    // No Select is drawn: the teams are plain Buttons, listed once the switcher is pressed.
-    expect(await ui.find({ type: 'Select' }), `${surface}: no Select`).toBeUndefined()
+    expect(await ui.find({ type: 'Select', key: 'team-select' }), `${surface}: multi-team switcher`).toBeDefined()
 
     // Sales MTD: 10000 + 14500 + 12000 + 18500 = $55,000, orders = 635, exact date range Nov 1–4
     expect(await ui.find({ type: 'Text', text: /^\$55,000$/ }), `${surface}: net sales`).toBeDefined()
@@ -599,9 +597,8 @@ test('fail-closed team lock refuses cross-team calls and fills omitted team', as
 
   // Switching teams updates the active lock scope cleanly (no lock icon clutter in the UI).
   expect(await ui.find({ key: 'lock' })).toBeUndefined()
-  await ui.press({ key: 'team-switch' })
-  await ui.press({ key: 'team:Globex' })
-  expect(await ui.find({ key: 'team:Globex' })).toBeUndefined()
+  await ui.select({ key: 'team-select', value: 'Globex' })
+  expect((await ui.find({ key: 'team-select' }))?.props.value).toBe('Globex')
   expect((await drive('read_project', { team: 'Globex', project: 'plan' })).deny).toBeUndefined()
   expect((await drive('read_project', { team: 'Acme', project: 'plan' })).deny).toMatch(
     /locked to the team "Globex"/,
@@ -812,7 +809,7 @@ test('MCP read_team_card loads cover photo, logo, avatar, and renamed Shopify st
   await flushMicrotasks()
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ key: 'team-switch' })).toBeUndefined()
+  expect(await ui.find({ key: 'team-select' })).toBeUndefined()
   expect((await ui.findAll({ type: 'Svg' })).length).toBeGreaterThanOrEqual(4)
   expect(await ui.find({ type: 'Link' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^\$90,000$/ })).toBeDefined()
@@ -1658,7 +1655,7 @@ test('a pane window thrown back twice while the person scrolls down lowers the h
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'refresh' })
   await flushMicrotasks(40)
-  expect(await ui.find({ key: 'team-switch' })).toBeDefined()
+  expect(await ui.find({ key: 'team-select' })).toBeDefined()
 
   const move = (offset: number, by: number) =>
     $.ui.scroll({ component: 'Pane', requestId: 'won-drive', offset, by, bodyRows: 30, contentRows: 60, origin: { kind: 'person' } })
@@ -1678,7 +1675,7 @@ test('a pane window thrown back twice while the person scrolls down lowers the h
     [1, 3, 0],
   ])
   // The controls stay within reach under the plainer header.
-  expect(await ui.find({ key: 'team-switch' })).toBeDefined()
+  expect(await ui.find({ key: 'team-select' })).toBeDefined()
   expect(await ui.find({ key: 'refresh' })).toBeDefined()
   await ui.unmount()
 })
