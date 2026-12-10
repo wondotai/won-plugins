@@ -49,21 +49,40 @@ export type SalesDay = {
   day: string
   netSales: number
   orders: number
+  units?: number
+}
+
+export type SessionDay = {
+  day: string
+  sessions: number
+  /** Conversion rate as a fraction (e.g. 0.0285 = 2.85%), or null when absent. */
+  conversionRate: number | null
 }
 
 export type TeamSales = {
   source: string
   currency: string | null
   days: SalesDay[]
+  /** Same-date prior-year daily sales for exact YTD / QTD / MTD YoY comparisons. */
+  priorDays?: SalesDay[]
+  /** Daily online store sessions & conversion rate for current year. */
+  sessions?: SessionDay[]
+  /** Same-date prior-year daily sessions & conversion rate. */
+  priorSessions?: SessionDay[]
 }
 
 export type ScorecardMetric = {
   section: string
   label: string
+  monthToDate: string | null
+  previousMonthToDate: string | null
+  monthChange: number | null
   quarterToDate: string | null
+  previousQuarterToDate: string | null
+  quarterChange: number | null
   ytd: string | null
   previousYtd: string | null
-  /** YoY change fraction (e.g. 0.14 = +14%), or null when unavailable/not comparable. */
+  /** YTD YoY change fraction (e.g. 0.14 = +14%), or null when unavailable/not comparable. */
   change: number | null
   direction: string | null
   benchmark: string | null
@@ -103,6 +122,7 @@ export type OpenWorkMeasure = {
 export type TeamScorecard = {
   period?: string
   labels?: {
+    monthToDate?: string
     quarterToDate?: string
     ytd?: string
     previousYtd?: string

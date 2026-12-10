@@ -2,7 +2,15 @@ import type { SessionStartInput } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { driveGoalStanding, formatDateRange, goalPrompt, sparklinePoints } from './logic/panel'
+import {
+  driveGoalStanding,
+  formatDateRange,
+  goalPrompt,
+  readSales,
+  shopifyPeriodMetrics,
+  sparklinePoints,
+  ytdDateBounds,
+} from './logic/panel'
 import { driveTeamForRepository, normalizeRemoteUrl } from './logic/repoMatch'
 import { sha256Hex } from './logic/usage'
 
@@ -59,6 +67,50 @@ async function flushMicrotasks(rounds = 8): Promise<void> {
     await Promise.resolve()
   }
 }
+
+test('store measures run YTD, QTD and MTD through the last complete day, each against the same days a year before', () => {
+  const days = (year: number, to: string, net: number) => {
+    const out: { day: string; net_sales: number; orders: number; quantity_ordered: number }[] = []
+    for (let t = Date.UTC(year, 0, 1); ; t += 86_400_000) {
+      const day = new Date(t).toISOString().slice(0, 10)
+      if (day > to) break
+      out.push({ day, net_sales: net, orders: 10, quantity_ordered: 20 })
+    }
+    return { source: 'Shopify', rows: out }
+  }
+  // Today is Dec 9, 2026: this year runs through Dec 8 (Dec 9 is part of a day), last year through Dec 8, 2025.
+  const sales = readSales(
+    days(2026, '2026-12-09', 110),
+    'USD',
+    days(2025, '2025-12-31', 100),
+    { rows: [{ day: '2026-12-01', sessions: 1000, conversion_rate: 0.03 }] },
+    { rows: [{ day: '2025-12-01', sessions: 800, conversion_rate: 2.5 }] },
+  )!
+  const { asOf, rows } = shopifyPeriodMetrics(sales, '2026-12-09')
+  expect(asOf).toBe('2026-12-08')
+  const net = rows.find(row => row.label === 'Net Sales')!
+  const row = (label: string) => rows.find(r => r.label === label)!
+  const near = (value: number | null) => (value === null ? null : Math.round(value * 1000) / 1000)
+  // 342 days × $110 YTD, Oct 1–Dec 8 is 69 days, Dec 1–8 is 8 days; each +10% on last year's same days.
+  expect(net.ytd).toBe('$37.6K')
+  expect(net.qtd).toBe('$7,590')
+  expect(net.mtd).toBe('$880')
+  expect([net.ytdChange, net.qtdChange, net.mtdChange].map(near)).toEqual([0.1, 0.1, 0.1])
+  expect(near(row('Orders').mtdChange)).toBe(0)
+  expect(row('Units').mtd).toBe('160')
+  expect(near(row('Sessions').mtdChange)).toBe(0.25)
+  // A rate given in percent (2.5) is read as a fraction like one given as a fraction (0.03).
+  expect(row('Conversion Rate').mtd).toBe('3.00%')
+  expect(near(row('Conversion Rate').mtdChange)).toBe(0.2)
+  expect(ytdDateBounds('2026-12-09')).toEqual({
+    currentFrom: '2026-01-01',
+    currentTo: '2026-12-09',
+    priorFrom: '2025-01-01',
+    priorTo: '2025-12-09',
+  })
+  // Early January still reads 35 days, so the 30-day pulse keeps its window.
+  expect(ytdDateBounds('2026-01-03').currentFrom).toBe('2025-11-29')
+})
 
 test('pure logic: remote URL normalization, repo precedence, SHA-256, and goalPrompt', () => {
   expect(normalizeRemoteUrl('git@github.com:Wondotai/Won-HQ.git')).toBe('github.com/wondotai/won-hq')

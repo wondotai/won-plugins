@@ -11,6 +11,7 @@ import {
   STORE_CURRENCY_READ,
   STORE_DAYS_QUERY,
   STORE_READ,
+  STORE_SESSIONS_QUERY,
   STORE_SOURCE,
   findScorecardSections,
   findShopifySource,
@@ -27,6 +28,7 @@ import {
   readTeamCardImages,
   readTeamScorecard,
   shownTab,
+  ytdDateBounds,
 } from './logic/panel'
 import {
   driveTeamForRepository,
@@ -122,7 +124,7 @@ const EMPTY: DriveView = {
 
 // Bump `shape` whenever DriveView fields change so old persisted state resets cleanly.
 const view = atom({ plugin: 'won-drive', key: 'view' } as const, EMPTY, {
-  shape: 'view-17',
+  shape: 'view-18',
 })
 
 function patch($: EngineInterface, fields: Partial<DriveView>): Promise<DriveView> {
@@ -776,50 +778,95 @@ async function loadTeamData(
       )
     }
 
+    const nowMs = await $.clock.now().catch(() => Date.now())
+    const todayIso = new Date(nowMs).toISOString().slice(0, 10)
+    const bounds = ytdDateBounds(todayIso)
+
     let salesError: string | undefined
-    const [goalsAnswer, activityAnswer, salesAnswer, currencyAnswer, scorecard, logoImg, avatarImg] =
-      await Promise.all([
-        tryMcp($, 'read_project_records', {
-          team,
-          project: roadmapSlug,
-          collection: ROADMAP_GOALS,
-        }),
-        tryMcp($, 'read_project_records', {
-          team,
-          project: roadmapSlug,
-          collection: ROADMAP_ACTIVITY,
-        }),
-        shopifySource !== null
-          ? callMcp($, 'read_source', {
-              team,
-              source: shopifySource,
-              read: STORE_READ,
-              arguments: { query: STORE_DAYS_QUERY },
-            }).catch(err => {
-              salesError = reason(err)
-              return null
-            })
-          : null,
-        shopifySource !== null
-          ? tryMcp($, 'read_source', {
-              team,
-              source: shopifySource,
-              read: STORE_CURRENCY_READ,
-              arguments: { query: STORE_CURRENCY_QUERY },
-            })
-          : null,
-        readScorecard(),
-        logoUrl ? fetchImageDataUrl($, logoUrl, bearer, MAX_LOGO_B64) : null,
-        avatarUrl
-          ? fetchImageDataUrl($, avatarUrl, avatarNeedsAuth ? bearer : null, MAX_AVATAR_B64)
-          : null,
-      ])
+    const [
+      goalsAnswer,
+      activityAnswer,
+      salesAnswer,
+      priorSalesAnswer,
+      sessionsAnswer,
+      priorSessionsAnswer,
+      currencyAnswer,
+      scorecard,
+      logoImg,
+      avatarImg,
+    ] = await Promise.all([
+      tryMcp($, 'read_project_records', {
+        team,
+        project: roadmapSlug,
+        collection: ROADMAP_GOALS,
+      }),
+      tryMcp($, 'read_project_records', {
+        team,
+        project: roadmapSlug,
+        collection: ROADMAP_ACTIVITY,
+      }),
+      shopifySource !== null
+        ? callMcp($, 'read_source', {
+            team,
+            source: shopifySource,
+            read: STORE_READ,
+            arguments: { query: STORE_DAYS_QUERY, from: bounds.currentFrom, to: bounds.currentTo },
+          }).catch(err => {
+            salesError = reason(err)
+            return null
+          })
+        : null,
+      shopifySource !== null
+        ? tryMcp($, 'read_source', {
+            team,
+            source: shopifySource,
+            read: STORE_READ,
+            arguments: { query: STORE_DAYS_QUERY, from: bounds.priorFrom, to: bounds.priorTo },
+          })
+        : null,
+      shopifySource !== null
+        ? tryMcp($, 'read_source', {
+            team,
+            source: shopifySource,
+            read: STORE_READ,
+            arguments: { query: STORE_SESSIONS_QUERY, from: bounds.currentFrom, to: bounds.currentTo },
+          })
+        : null,
+      shopifySource !== null
+        ? tryMcp($, 'read_source', {
+            team,
+            source: shopifySource,
+            read: STORE_READ,
+            arguments: { query: STORE_SESSIONS_QUERY, from: bounds.priorFrom, to: bounds.priorTo },
+          })
+        : null,
+      shopifySource !== null
+        ? tryMcp($, 'read_source', {
+            team,
+            source: shopifySource,
+            read: STORE_CURRENCY_READ,
+            arguments: { query: STORE_CURRENCY_QUERY },
+          })
+        : null,
+      readScorecard(),
+      logoUrl ? fetchImageDataUrl($, logoUrl, bearer, MAX_LOGO_B64) : null,
+      avatarUrl
+        ? fetchImageDataUrl($, avatarUrl, avatarNeedsAuth ? bearer : null, MAX_AVATAR_B64)
+        : null,
+    ])
 
     if ((await read($, view)).team !== team) return
 
     const goals = readGoals(goalsAnswer)
     const activity = readActivity(activityAnswer)
-    const sales = readSales(salesAnswer, readCurrency(currencyAnswer)) ?? undefined
+    const sales =
+      readSales(
+        salesAnswer,
+        readCurrency(currencyAnswer),
+        priorSalesAnswer,
+        sessionsAnswer,
+        priorSessionsAnswer,
+      ) ?? undefined
 
     const ready = await patch($, {
       status: 'ready',

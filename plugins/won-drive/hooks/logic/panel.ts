@@ -9,6 +9,7 @@ import type {
   SalesDay,
   ScorecardMetric,
   ScorecardMonth,
+  SessionDay,
   TeamActivity,
   TeamCard,
   TeamChat,
@@ -30,7 +31,9 @@ export const SCORECARD_PROJECT = 'scorecard'
 export const STORE_SOURCE = 'shopify'
 export const STORE_READ = 'shopifyql_query'
 export const STORE_DAYS_QUERY =
-  'FROM sales SHOW net_sales, orders GROUP BY day SINCE -35d UNTIL today ORDER BY day'
+  'FROM sales SHOW net_sales, orders, quantity_ordered GROUP BY day SINCE {from} UNTIL {to} ORDER BY day'
+export const STORE_SESSIONS_QUERY =
+  'FROM sessions SHOW sessions, conversion_rate GROUP BY day SINCE {from} UNTIL {to} ORDER BY day'
 export const STORE_CURRENCY_READ = 'graphql_query'
 export const STORE_CURRENCY_QUERY = '{ shop { currencyCode } }'
 
@@ -541,38 +544,334 @@ export function readCurrency(answer: unknown): string | null {
   return typeof code === 'string' && /^[A-Z]{3}$/.test(code) ? code : null
 }
 
-/** Daily Shopify rows (oldest first) from `shopifyql_query`. */
-export function readSales(answer: unknown, currency: string | null = null): TeamSales | null {
-  // Drive's read_source may return `{ rows }` directly or nested under `data.data.rows` / `data.rows`.
-  const rows = isRecord(answer)
-    ? Array.isArray(answer.rows)
-      ? answer.rows
-      : isRecord(answer.data) && Array.isArray(answer.data.rows)
-        ? answer.data.rows
-        : isRecord(answer.data) && isRecord(answer.data.data) && Array.isArray(answer.data.data.rows)
-          ? answer.data.data.rows
-          : null
-    : null
-  if (!Array.isArray(rows)) return null
+function extractRows(answer: unknown): unknown[] | null {
+  if (!isRecord(answer)) return null
+  if (Array.isArray(answer.rows)) return answer.rows
+  if (isRecord(answer.data) && Array.isArray(answer.data.rows)) return answer.data.rows
+  if (isRecord(answer.data) && isRecord(answer.data.data) && Array.isArray(answer.data.data.rows)) {
+    return answer.data.data.rows
+  }
+  return null
+}
 
-  const days: SalesDay[] = rows
+/** Same calendar day one year earlier (clamping Feb 29 to Feb 28). */
+export function sameDayPriorYear(isoDay: string): string {
+  const [y, m, d] = isoDay.split('-').map(Number)
+  if (!y || !m || !d) return isoDay
+  const lastDay = new Date(Date.UTC(y - 1, m, 0)).getUTCDate()
+  return new Date(Date.UTC(y - 1, m - 1, Math.min(d, lastDay))).toISOString().slice(0, 10)
+}
+
+/** Inclusive date bounds for current-year YTD (+35d floor for early January) and exact same-date prior-year YTD. */
+export function ytdDateBounds(todayIso: string): {
+  currentFrom: string
+  currentTo: string
+  priorFrom: string
+  priorTo: string
+} {
+  const year = Number(todayIso.slice(0, 4))
+  const jan1 = `${year}-01-01`
+  const thirtyFiveAgo = new Date(Date.parse(`${todayIso}T00:00:00Z`) - 35 * 86_400_000)
+    .toISOString()
+    .slice(0, 10)
+  return {
+    currentFrom: thirtyFiveAgo < jan1 ? thirtyFiveAgo : jan1,
+    currentTo: todayIso,
+    priorFrom: `${year - 1}-01-01`,
+    priorTo: sameDayPriorYear(todayIso),
+  }
+}
+
+function parseSalesDays(answer: unknown): SalesDay[] {
+  const rows = extractRows(answer)
+  if (!Array.isArray(rows)) return []
+  return rows
     .flatMap(row => {
       if (!isRecord(row)) return []
       const day = text(row.day, 10)
       const netSales = typeof row.net_sales === 'number' ? row.net_sales : null
       const orders = count(row.orders)
+      const units = count(row.quantity_ordered)
       return day !== null &&
         /^\d{4}-\d{2}-\d{2}$/.test(day) &&
         netSales !== null &&
         Number.isFinite(netSales) &&
         orders !== null
-        ? [{ day, netSales, orders }]
+        ? [{ day, netSales, orders, ...(units !== null ? { units } : {}) }]
         : []
     })
     .toSorted((left, right) => left.day.localeCompare(right.day))
+}
 
+function parseSessionDays(answer: unknown): SessionDay[] {
+  const rows = extractRows(answer)
+  if (!Array.isArray(rows)) return []
+  return rows
+    .flatMap(row => {
+      if (!isRecord(row)) return []
+      const day = text(row.day, 10)
+      const sessions = count(row.sessions)
+      const rawRate =
+        typeof row.conversion_rate === 'number' && Number.isFinite(row.conversion_rate)
+          ? row.conversion_rate
+          : null
+      const conversionRate =
+        rawRate === null || rawRate < 0 ? null : rawRate > 1 ? rawRate / 100 : rawRate
+      return day !== null && /^\d{4}-\d{2}-\d{2}$/.test(day) && sessions !== null
+        ? [{ day, sessions, conversionRate }]
+        : []
+    })
+    .toSorted((left, right) => left.day.localeCompare(right.day))
+}
+
+/** Daily Shopify rows (oldest first) from `shopifyql_query`, plus optional prior-year & sessions series. */
+export function readSales(
+  answer: unknown,
+  currency: string | null = null,
+  priorAnswer?: unknown,
+  sessionsAnswer?: unknown,
+  priorSessionsAnswer?: unknown,
+): TeamSales | null {
+  const days = parseSalesDays(answer)
+  if (days.length === 0) return null
+  const reportYear = Number(days[days.length - 1]!.day.slice(0, 4))
+  const priorPrefix = `${reportYear - 1}-`
+  const currPrefix = `${reportYear}-`
+
+  const priorDays = parseSalesDays(priorAnswer).filter(d => d.day.startsWith(priorPrefix))
+  const sessions = parseSessionDays(sessionsAnswer).filter(d => d.day.startsWith(currPrefix))
+  const priorSessions = parseSessionDays(priorSessionsAnswer).filter(d => d.day.startsWith(priorPrefix))
   const source = isRecord(answer) ? text(answer.source, 80) : null
-  return days.length === 0 ? null : { source: source ?? 'Shopify', currency, days }
+  return {
+    source: source ?? 'Shopify',
+    currency,
+    days,
+    ...(priorDays.length > 0 ? { priorDays } : {}),
+    ...(sessions.length > 0 ? { sessions } : {}),
+    ...(priorSessions.length > 0 ? { priorSessions } : {}),
+  }
+}
+
+export type PeriodMetricRow = {
+  section: string
+  label: string
+  ytd: string | null
+  ytdChange: number | null
+  qtd: string | null
+  qtdChange: number | null
+  mtd: string | null
+  mtdChange: number | null
+  direction: string | null
+  benchmark: string | null
+}
+
+function pctChange(current: number | null, previous: number | null): number | null {
+  if (current === null || previous === null || !Number.isFinite(current) || !Number.isFinite(previous) || previous <= 0) {
+    return null
+  }
+  return (current - previous) / previous
+}
+
+function compactMoney(value: number, currency: string | null): string {
+  const abs = Math.abs(value)
+  if (abs >= 10_000) {
+    return new Intl.NumberFormat('en-US', {
+      notation: 'compact',
+      maximumFractionDigits: abs >= 1_000_000 ? 2 : 1,
+      ...(currency === null ? {} : { style: 'currency', currency }),
+    }).format(value)
+  }
+  return money(value, currency)
+}
+
+function compactCount(value: number): string {
+  return Math.abs(value) >= 10_000 ? compact(value) : whole(value)
+}
+
+function formatRate(fraction: number): string {
+  return `${(fraction * 100).toFixed(2)}%`
+}
+
+/**
+ * YTD / QTD / MTD store measures from daily sales and sessions, each with its change on the same days a year before.
+ * The periods end on the last complete day (before `todayIso`), so a part of today is never set against a whole day.
+ */
+export function shopifyPeriodMetrics(
+  sales: TeamSales,
+  todayIso: string,
+): { asOf: string | null; rows: PeriodMetricRow[] } {
+  const complete = sales.days.filter(day => day.day < todayIso)
+  const asOf = complete.at(-1)?.day ?? sales.days.at(-1)?.day
+  if (asOf === undefined) return { asOf: null, rows: [] }
+  const year = Number(asOf.slice(0, 4))
+  const monthIdx = Number(asOf.slice(5, 7)) - 1
+  const qStartMonth = Math.floor(monthIdx / 3) * 3 + 1
+
+  const currYtdStart = `${year}-01-01`
+  const currQtdStart = `${year}-${String(qStartMonth).padStart(2, '0')}-01`
+  const currMtdStart = `${year}-${String(monthIdx + 1).padStart(2, '0')}-01`
+
+  const prevAsOf = sameDayPriorYear(asOf)
+  const prevYtdStart = `${year - 1}-01-01`
+  const prevQtdStart = `${year - 1}-${String(qStartMonth).padStart(2, '0')}-01`
+  const prevMtdStart = `${year - 1}-${String(monthIdx + 1).padStart(2, '0')}-01`
+
+  const sliceRange = <T extends { day: string }>(rows: readonly T[], start: string, end: string) =>
+    rows.filter(r => r.day >= start && r.day <= end)
+
+  const sumSales = (rows: readonly SalesDay[]) =>
+    rows.length === 0
+      ? null
+      : rows.reduce(
+          (acc, r) => ({
+            netSales: acc.netSales + r.netSales,
+            orders: acc.orders + r.orders,
+            units: acc.units + (r.units ?? 0),
+            hasUnits: acc.hasUnits || r.units !== undefined,
+          }),
+          { netSales: 0, orders: 0, units: 0, hasUnits: false },
+        )
+
+  const currY = sumSales(sliceRange(sales.days, currYtdStart, asOf))
+  const currQ = sumSales(sliceRange(sales.days, currQtdStart, asOf))
+  const currM = sumSales(sliceRange(sales.days, currMtdStart, asOf))
+
+  const prior = sales.priorDays ?? []
+  const prevY = sumSales(sliceRange(prior, prevYtdStart, prevAsOf))
+  const prevQ = sumSales(sliceRange(prior, prevQtdStart, prevAsOf))
+  const prevM = sumSales(sliceRange(prior, prevMtdStart, prevAsOf))
+
+  const aov = (s: ReturnType<typeof sumSales>) => (s && s.orders > 0 ? s.netSales / s.orders : null)
+  const curr = sales.currency
+
+  const rows: PeriodMetricRow[] = [
+    {
+      section: sales.source,
+      label: 'Net Sales',
+      ytd: currY ? compactMoney(currY.netSales, curr) : null,
+      ytdChange: pctChange(currY?.netSales ?? null, prevY?.netSales ?? null),
+      qtd: currQ ? compactMoney(currQ.netSales, curr) : null,
+      qtdChange: pctChange(currQ?.netSales ?? null, prevQ?.netSales ?? null),
+      mtd: currM ? compactMoney(currM.netSales, curr) : null,
+      mtdChange: pctChange(currM?.netSales ?? null, prevM?.netSales ?? null),
+      direction: 'higher-better',
+      benchmark: null,
+    },
+    {
+      section: sales.source,
+      label: 'Orders',
+      ytd: currY ? compactCount(currY.orders) : null,
+      ytdChange: pctChange(currY?.orders ?? null, prevY?.orders ?? null),
+      qtd: currQ ? compactCount(currQ.orders) : null,
+      qtdChange: pctChange(currQ?.orders ?? null, prevQ?.orders ?? null),
+      mtd: currM ? compactCount(currM.orders) : null,
+      mtdChange: pctChange(currM?.orders ?? null, prevM?.orders ?? null),
+      direction: 'higher-better',
+      benchmark: null,
+    },
+    {
+      section: sales.source,
+      label: 'AOV',
+      ytd: aov(currY) !== null ? money(aov(currY)!, curr) : null,
+      ytdChange: pctChange(aov(currY), aov(prevY)),
+      qtd: aov(currQ) !== null ? money(aov(currQ)!, curr) : null,
+      qtdChange: pctChange(aov(currQ), aov(prevQ)),
+      mtd: aov(currM) !== null ? money(aov(currM)!, curr) : null,
+      mtdChange: pctChange(aov(currM), aov(prevM)),
+      direction: 'higher-better',
+      benchmark: null,
+    },
+  ]
+
+  if (currY?.hasUnits && currY.units > 0) {
+    rows.push({
+      section: sales.source,
+      label: 'Units',
+      ytd: compactCount(currY.units),
+      ytdChange: pctChange(currY.units, prevY?.hasUnits ? prevY.units : null),
+      qtd: currQ ? compactCount(currQ.units) : null,
+      qtdChange: pctChange(currQ?.units ?? null, prevQ?.hasUnits ? prevQ.units : null),
+      mtd: currM ? compactCount(currM.units) : null,
+      mtdChange: pctChange(currM?.units ?? null, prevM?.hasUnits ? prevM.units : null),
+      direction: 'higher-better',
+      benchmark: null,
+    })
+  }
+
+  const sessRows = sales.sessions ?? []
+  const priorSessRows = sales.priorSessions ?? []
+  if (sessRows.length > 0) {
+    const sumSessions = (list: readonly SessionDay[]) => {
+      if (list.length === 0) return null
+      let sessions = 0
+      let weightedConv = 0
+      let convWeight = 0
+      for (const r of list) {
+        sessions += r.sessions
+        if (r.conversionRate !== null && r.sessions > 0) {
+          weightedConv += r.conversionRate * r.sessions
+          convWeight += r.sessions
+        }
+      }
+      return {
+        sessions,
+        conversionRate: convWeight > 0 ? weightedConv / convWeight : null,
+      }
+    }
+    const sY = sumSessions(sliceRange(sessRows, currYtdStart, asOf))
+    const sQ = sumSessions(sliceRange(sessRows, currQtdStart, asOf))
+    const sM = sumSessions(sliceRange(sessRows, currMtdStart, asOf))
+    const psY = sumSessions(sliceRange(priorSessRows, prevYtdStart, prevAsOf))
+    const psQ = sumSessions(sliceRange(priorSessRows, prevQtdStart, prevAsOf))
+    const psM = sumSessions(sliceRange(priorSessRows, prevMtdStart, prevAsOf))
+
+    if (sY && sY.sessions > 0) {
+      rows.push({
+        section: sales.source,
+        label: 'Sessions',
+        ytd: compactCount(sY.sessions),
+        ytdChange: pctChange(sY.sessions, psY?.sessions ?? null),
+        qtd: sQ ? compactCount(sQ.sessions) : null,
+        qtdChange: pctChange(sQ?.sessions ?? null, psQ?.sessions ?? null),
+        mtd: sM ? compactCount(sM.sessions) : null,
+        mtdChange: pctChange(sM?.sessions ?? null, psM?.sessions ?? null),
+        direction: 'higher-better',
+        benchmark: null,
+      })
+    }
+    if (sY?.conversionRate !== null && sY?.conversionRate !== undefined) {
+      rows.push({
+        section: sales.source,
+        label: 'Conversion Rate',
+        ytd: formatRate(sY.conversionRate),
+        ytdChange: pctChange(sY.conversionRate, psY?.conversionRate ?? null),
+        qtd: sQ?.conversionRate !== null && sQ?.conversionRate !== undefined ? formatRate(sQ.conversionRate) : null,
+        qtdChange: pctChange(sQ?.conversionRate ?? null, psQ?.conversionRate ?? null),
+        mtd: sM?.conversionRate !== null && sM?.conversionRate !== undefined ? formatRate(sM.conversionRate) : null,
+        mtdChange: pctChange(sM?.conversionRate ?? null, psM?.conversionRate ?? null),
+        direction: 'higher-better',
+        benchmark: null,
+      })
+    }
+  }
+
+  return { asOf, rows }
+}
+
+/** Converts a ScorecardMetric into the universal 3-period (YTD / QTD / MTD) display row. */
+export function scorecardToPeriodRow(metric: ScorecardMetric): PeriodMetricRow {
+  return {
+    section: metric.section,
+    label: metric.label,
+    ytd: metric.ytd,
+    ytdChange: metric.change,
+    qtd: metric.quarterToDate,
+    qtdChange: metric.quarterChange,
+    mtd: metric.monthToDate,
+    mtdChange: metric.monthChange,
+    direction: metric.direction,
+    benchmark: metric.benchmark,
+  }
 }
 
 /** Month-to-date totals for the latest calendar month present in `days` (today included). */
@@ -732,7 +1031,12 @@ export function readTeamScorecard(answers: {
             {
               section,
               label,
+              monthToDate: text(raw.monthToDate, 40),
+              previousMonthToDate: text(raw.previousMonthToDate, 40),
+              monthChange: finiteNumber(raw.monthChange),
               quarterToDate: text(raw.quarterToDate, 40),
+              previousQuarterToDate: text(raw.previousQuarterToDate, 40),
+              quarterChange: finiteNumber(raw.quarterChange),
               ytd: text(raw.ytd, 40),
               previousYtd: text(raw.previousYtd, 40),
               change: finiteNumber(raw.change),
@@ -833,6 +1137,7 @@ export function readTeamScorecard(answers: {
     period,
     labels: rawLabels
       ? {
+          monthToDate: text(rawLabels.monthToDate, 30) ?? undefined,
           quarterToDate: text(rawLabels.quarterToDate, 30) ?? undefined,
           ytd: text(rawLabels.ytd, 30) ?? undefined,
           previousYtd: text(rawLabels.previousYtd, 30) ?? undefined,
@@ -901,18 +1206,29 @@ export function formatSignedPercent(fraction: number): string {
   return `${pct > 0 ? '+' : ''}${pct}%`
 }
 
+/** Prompt handed to Claude's composer when clicking any 3-period (YTD / QTD / MTD) metric card or row. */
+export function periodMetricPrompt(
+  team: string,
+  row: PeriodMetricRow,
+  labels?: TeamScorecard['labels'],
+): string {
+  const fmt = (label: string, value: string | null, change: number | null) =>
+    value ? `${label} ${value}${change !== null ? ` (${formatSignedPercent(change)} YoY)` : ''}` : null
+  const parts = [
+    fmt(labels?.ytd ?? 'YTD', row.ytd, row.ytdChange),
+    fmt(labels?.quarterToDate ?? 'QTD', row.qtd, row.qtdChange),
+    fmt(labels?.monthToDate ?? 'MTD', row.mtd, row.mtdChange),
+  ].filter(Boolean)
+  return `In Won Drive, analyze "${row.label}" (${row.section}) for "${team}"${parts.length > 0 ? ` — ${parts.join(', ')}` : ''}. What is driving the YTD, QTD, and MTD trends and what should we focus on next? `
+}
+
 /** Prompt handed to Claude's composer when clicking a Scorecard metric row or card. */
 export function scorecardPrompt(
   team: string,
   metric: ScorecardMetric,
   labels?: TeamScorecard['labels'],
 ): string {
-  const parts = [
-    metric.quarterToDate ? `${labels?.quarterToDate ?? 'QTD'} ${metric.quarterToDate}` : null,
-    metric.ytd ? `${labels?.ytd ?? 'YTD'} ${metric.ytd}` : null,
-    metric.change !== null ? `${formatSignedPercent(metric.change)} YoY` : null,
-  ].filter(Boolean)
-  return `In Won Drive, analyze "${metric.label}" (${metric.section}) for "${team}"${parts.length > 0 ? ` (${parts.join(', ')})` : ''} — what is driving the trend and what should we focus on next? `
+  return periodMetricPrompt(team, scorecardToPeriodRow(metric), labels)
 }
 
 /** Whole units of the store's currency, or plain whole number when absent. */

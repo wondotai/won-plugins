@@ -33,16 +33,20 @@ import {
   monthDay,
   monthlyRevenueSvg,
   monthToDate,
+  periodMetricPrompt,
   personBadgeSvg,
   salesSummary,
   scorecardChangeTone,
   scorecardPrompt,
+  scorecardToPeriodRow,
+  shopifyPeriodMetrics,
   sparklineSvg,
   teamAccent,
   textSparkline,
   whole,
   paneTabs,
   shownTab,
+  type PeriodMetricRow,
 } from '../logic/panel'
 
 const SHOWN_DECISIONS = 3
@@ -422,11 +426,8 @@ export function paneView(
   const sparkWidth = Math.max(240, Math.min(480, bodyColumns * 9))
 
   const scorecard = v.scorecard
+  const shopifyMetrics = v.sales ? shopifyPeriodMetrics(v.sales, today) : { asOf: null, rows: [] }
   const headlineMetrics = scorecard ? headlineScorecardMetrics(scorecard.metrics, 6) : []
-  const headlinePairs: ScorecardMetric[][] = []
-  for (let i = 0; i < headlineMetrics.length; i += 2) {
-    headlinePairs.push(headlineMetrics.slice(i, i + 2))
-  }
   const scorecardSections = scorecard
     ? [...new Set(scorecard.metrics.filter(m => !m.status).map(m => m.section))]
     : []
@@ -441,6 +442,80 @@ export function paneView(
       ? (monthlyCurrTotal - monthlyPrevTotal) / monthlyPrevTotal
       : null
   const monthlyPaidMedia = monthlySeries.reduce((sum, m) => sum + (m.paidMedia ?? 0), 0)
+
+  const renderPeriodCell = (
+    periodLabel: string,
+    value: string | null,
+    change: number | null,
+    direction: string | null,
+  ) => {
+    const tone = scorecardChangeTone(change, direction)
+    return (
+      <Box flexDirection="column" gap={0} width="33%" flexGrow={1}>
+        <Text size="caption" dimColor>
+          {periodLabel}
+        </Text>
+        <Box flexDirection="row" alignItems="center" gap="xs">
+          <Text size="footnote" weight="semibold" tabular>
+            {value ?? '—'}
+          </Text>
+          {change !== null && (
+            <Text
+              size="caption"
+              tabular
+              color={tone === 'success' ? 'success' : tone === 'error' ? 'error' : undefined}
+              dimColor={tone === 'neutral'}
+            >
+              {formatSignedPercent(change)}
+            </Text>
+          )}
+        </Box>
+      </Box>
+    )
+  }
+
+  const renderPeriodMetricCard = (
+    row: PeriodMetricRow,
+    keyPrefix: string,
+    bordered: boolean,
+    labels?: { ytd?: string; quarterToDate?: string; monthToDate?: string },
+  ) => (
+    <Box
+      key={`${keyPrefix}:${row.section}:${row.label}`}
+      flexDirection="column"
+      gap="xs"
+      {...(bordered
+        ? {
+            borderStyle: 'round' as const,
+            borderDimColor: true,
+            paddingX: 'sm' as const,
+            paddingY: 'xs' as const,
+          }
+        : {})}
+    >
+      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+        <Button
+          key={`${keyPrefix}-ask:${row.section}:${row.label}`}
+          plain
+          onPress={() => actions.onAddToThread(periodMetricPrompt(v.team ?? '', row, labels))}
+        >
+          <Text size="caption" weight="semibold" wrap="truncate-end">
+            {row.label}
+          </Text>
+        </Button>
+        {row.benchmark && (
+          <Text size="caption" dimColor tabular>
+            {`Target ${row.benchmark}`}
+          </Text>
+        )}
+      </Box>
+      <Box flexDirection="row" justifyContent="space-between" gap="xs">
+        {renderPeriodCell('YTD', row.ytd, row.ytdChange, row.direction)}
+        {renderPeriodCell('QTD', row.qtd, row.qtdChange, row.direction)}
+        {renderPeriodCell('MTD', row.mtd, row.mtdChange, row.direction)}
+      </Box>
+    </Box>
+  )
 
   const host = displayHost(v.card?.website)
   const isWordmark = (v.logoAspect ?? 1) >= 1.8
@@ -930,8 +1005,27 @@ export function paneView(
         </Box>
       )}
 
-      {/* Executive Scorecard Headline KPIs (from pre-computed Scorecard Project) */}
-      {tab === 'data' && scorecard && headlinePairs.length > 0 && (
+      {/* Universal Shopify Store Metrics: YTD · QTD · MTD with YoY % on every metric (works Day 1 with no Scorecard) */}
+      {tab === 'data' && shopifyMetrics.rows.length > 0 && (
+        <Box flexDirection="column" gap="xs">
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+            <Text size="caption" weight="semibold" dimColor>
+              {v.sales?.source ?? 'Store'}
+            </Text>
+            {shopifyMetrics.asOf && (
+              <Text size="caption" dimColor tabular>
+                {`Through ${monthDay(shopifyMetrics.asOf)}`}
+              </Text>
+            )}
+          </Box>
+          <Box flexDirection="column" gap="xs">
+            {shopifyMetrics.rows.map(row => renderPeriodMetricCard(row, 'shop-kpi', true))}
+          </Box>
+        </Box>
+      )}
+
+      {/* Executive Scorecard Headline KPIs (universal YTD · QTD · MTD + YoY % across all channels) */}
+      {tab === 'data' && scorecard && headlineMetrics.length > 0 && (
         <Box flexDirection="column" gap="xs">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
             <Text size="caption" weight="semibold" dimColor>
@@ -944,67 +1038,9 @@ export function paneView(
             )}
           </Box>
           <Box flexDirection="column" gap="xs">
-            {headlinePairs.map((pair, rowIdx) => (
-              <Box key={`kpi-row:${rowIdx}`} flexDirection="row" gap="xs">
-                {pair.map(metric => {
-                  const tone = scorecardChangeTone(metric.change, metric.direction)
-                  const primary = metric.ytd ?? metric.quarterToDate ?? '—'
-                  const secondary =
-                    metric.ytd !== null && metric.quarterToDate !== null
-                      ? `${scorecard.labels?.quarterToDate ?? 'QTD'} ${metric.quarterToDate}`
-                      : metric.benchmark !== null
-                        ? `Benchmark ${metric.benchmark}`
-                        : null
-                  return (
-                    <Box
-                      key={`kpi:${metric.label}`}
-                      width="50%"
-                      flexGrow={1}
-                      flexDirection="column"
-                      gap={0}
-                      borderStyle="round"
-                      borderDimColor
-                      paddingX="sm"
-                      paddingY="xs"
-                    >
-                      <Button
-                        key={`kpi-ask:${metric.label}`}
-                        plain
-                        onPress={() =>
-                          actions.onAddToThread(scorecardPrompt(v.team ?? '', metric, scorecard.labels))
-                        }
-                      >
-                        <Text size="caption" dimColor wrap="truncate-end">
-                          {metric.label}
-                        </Text>
-                      </Button>
-                      <Box flexDirection="row" justifyContent="space-between" alignItems="flex-end" gap="xs">
-                        <Text size="heading" weight="semibold" tabular>
-                          {primary}
-                        </Text>
-                        {metric.change !== null && (
-                          <Text
-                            size="caption"
-                            weight="medium"
-                            tabular
-                            color={tone === 'success' ? 'success' : tone === 'error' ? 'error' : undefined}
-                            dimColor={tone === 'neutral'}
-                          >
-                            {formatSignedPercent(metric.change)}
-                          </Text>
-                        )}
-                      </Box>
-                      {secondary && (
-                        <Text size="caption" dimColor tabular wrap="truncate-end">
-                          {secondary}
-                        </Text>
-                      )}
-                    </Box>
-                  )
-                })}
-                {pair.length === 1 && <Box width="50%" flexGrow={1} />}
-              </Box>
-            ))}
+            {headlineMetrics.map(metric =>
+              renderPeriodMetricCard(scorecardToPeriodRow(metric), 'kpi', true, scorecard.labels),
+            )}
           </Box>
         </Box>
       )}
@@ -1189,66 +1225,20 @@ export function paneView(
                   {isOpen && (
                     <Box
                       flexDirection="column"
-                      gap="xs"
+                      gap="sm"
                       borderStyle="round"
                       borderDimColor
                       paddingX="sm"
                       paddingY="xs"
                     >
-                      {rows.map(metric => {
-                        const tone = scorecardChangeTone(metric.change, metric.direction)
-                        return (
-                          <Box
-                            key={`sc-row:${section}:${metric.label}`}
-                            flexDirection="row"
-                            justifyContent="space-between"
-                            alignItems="center"
-                            gap="sm"
-                          >
-                            <Button
-                              key={`sc-ask:${section}:${metric.label}`}
-                              plain
-                              onPress={() =>
-                                actions.onAddToThread(
-                                  scorecardPrompt(v.team ?? '', metric, scorecard.labels),
-                                )
-                              }
-                            >
-                              <Text size="caption" wrap="truncate-end">
-                                {metric.label}
-                              </Text>
-                            </Button>
-                            <Box flexDirection="row" alignItems="center" gap="sm">
-                              {metric.quarterToDate && (
-                                <Text size="caption" dimColor tabular>
-                                  {metric.quarterToDate}
-                                </Text>
-                              )}
-                              {metric.ytd && (
-                                <Text size="caption" weight="semibold" tabular>
-                                  {metric.ytd}
-                                </Text>
-                              )}
-                              {metric.change !== null && (
-                                <Text
-                                  size="caption"
-                                  tabular
-                                  color={
-                                    tone === 'success'
-                                      ? 'success'
-                                      : tone === 'error'
-                                        ? 'error'
-                                        : undefined
-                                  }
-                                  dimColor={tone === 'neutral'}
-                                >
-                                  {formatSignedPercent(metric.change)}
-                                </Text>
-                              )}
-                            </Box>
-                          </Box>
-                        )
-                      })}
+                      {rows.map(metric =>
+                        renderPeriodMetricCard(
+                          scorecardToPeriodRow(metric),
+                          'sc',
+                          false,
+                          scorecard.labels,
+                        ),
+                      )}
                     </Box>
                   )}
                 </Box>
