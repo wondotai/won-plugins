@@ -438,6 +438,26 @@ async function refreshChat(
   }
 }
 
+const SCROLL_TRACE_KEY = 'scrollTrace'
+const SCROLL_TRACE_MAX = 80
+type ScrollTraceEntry = Record<string, string | number | boolean | undefined>
+const scrollTrace: { entries: ScrollTraceEntry[]; pending: boolean } = { entries: [], pending: false }
+
+/**
+ * Keeps the pane's last scroll moves and the offsets the app asked with in this plugin's own store, numbers only,
+ * so a window that jumped can be read back afterwards. Nothing leaves the machine.
+ */
+function traceScroll($: EngineInterface, entry: ScrollTraceEntry): void {
+  scrollTrace.entries.push({ at: Date.now(), ...entry })
+  if (scrollTrace.entries.length > SCROLL_TRACE_MAX) scrollTrace.entries.splice(0, scrollTrace.entries.length - SCROLL_TRACE_MAX)
+  if (scrollTrace.pending) return
+  scrollTrace.pending = true
+  $.clock.after(500, () => {
+    scrollTrace.pending = false
+    void $.store.set(SCROLL_TRACE_KEY, { at: Date.now(), entries: scrollTrace.entries }).catch(() => undefined)
+  })
+}
+
 let chatWatch: { cancel: () => void } | undefined
 
 /** While the pane shows a team's channel, reads it again twice a minute. Another part of the pane shown, nothing is read. */
@@ -1256,10 +1276,33 @@ export const register: Register = (on, rawOptions) => {
     })
   })
 
+  // The person's scrolling is the engine's to land: every move is passed on as asked, and only noted.
+  on('ui.scroll', { requestId: PANE }, async ($, e, next) => {
+    const result = await next(e)
+    traceScroll($, {
+      kind: e.origin.kind,
+      offset: e.offset,
+      by: e.by,
+      bodyRows: e.bodyRows,
+      contentRows: e.contentRows,
+      deny: result.deny,
+    })
+    return result
+  })
+
   // Full Build 28 parity Pane (dock/inline) + compact Desktop widget.
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const table = $.ui.resolve(e)
     const v = await read($, view)
+    if (e.surface === 'desktop') {
+      traceScroll($, {
+        kind: 'ask',
+        offset: e.props.scroll.offset,
+        bodyRows: e.props.scroll.bodyRows,
+        isFocused: e.props.isFocused,
+        tab: shownTab(v),
+      })
+    }
     const kit = {
       Box: table.Box,
       Text: table.Text,
@@ -1299,7 +1342,10 @@ export const register: Register = (on, rawOptions) => {
         // The channel is read only while it is shown, so what it shows first is read now.
         if (tab === 'chat' && picked.team && shownTab(picked) === 'chat') {
           await refreshChat($, picked.team, { scrollToEnd: true })
+          return
         }
+        // Chat leaves the window following its end; every other part starts at its top, which also lets go of that.
+        await $.ui.scroll({ in: PANE, to: 'start' }).catch(() => undefined)
       },
       onToggleThread: async (at: string) => {
         const updated = await update($, view, now => ({
