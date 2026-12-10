@@ -267,7 +267,9 @@ test('full Build 28 panel parity across terminal and desktop surfaces (MCP-only 
     await ui.press({ key: 'refresh' })
 
     // Multi-team accounts get a compact team switcher; single-team clients never see one.
-    expect(await ui.find({ key: 'team-select' }), `${surface}: multi-team switcher`).toBeDefined()
+    expect(await ui.find({ key: 'team-switch' }), `${surface}: multi-team switcher`).toBeDefined()
+    // No Select is drawn: the teams are plain Buttons, listed once the switcher is pressed.
+    expect(await ui.find({ type: 'Select' }), `${surface}: no Select`).toBeUndefined()
 
     // Sales MTD: 10000 + 14500 + 12000 + 18500 = $55,000, orders = 635, exact date range Nov 1–4
     expect(await ui.find({ type: 'Text', text: /^\$55,000$/ }), `${surface}: net sales`).toBeDefined()
@@ -597,7 +599,9 @@ test('fail-closed team lock refuses cross-team calls and fills omitted team', as
 
   // Switching teams updates the active lock scope cleanly (no lock icon clutter in the UI).
   expect(await ui.find({ key: 'lock' })).toBeUndefined()
-  await ui.select({ key: 'team-select', value: 'Globex' })
+  await ui.press({ key: 'team-switch' })
+  await ui.press({ key: 'team:Globex' })
+  expect(await ui.find({ key: 'team:Globex' })).toBeUndefined()
   expect((await drive('read_project', { team: 'Globex', project: 'plan' })).deny).toBeUndefined()
   expect((await drive('read_project', { team: 'Acme', project: 'plan' })).deny).toMatch(
     /locked to the team "Globex"/,
@@ -808,7 +812,7 @@ test('MCP read_team_card loads cover photo, logo, avatar, and renamed Shopify st
   await flushMicrotasks()
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Select' })).toBeUndefined()
+  expect(await ui.find({ key: 'team-switch' })).toBeUndefined()
   expect((await ui.findAll({ type: 'Svg' })).length).toBeGreaterThanOrEqual(4)
   expect(await ui.find({ type: 'Link' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^\$90,000$/ })).toBeDefined()
@@ -1614,4 +1618,58 @@ test('each source takes the logo of the provider its name starts with, and a nam
   expect(sourceLogoFile('Facebook Ads Library', logos)).toBe('facebook.svg')
   expect(sourceLogoFile('BigQuery', logos)).toBe('bigquery.svg')
   expect(sourceLogoFile('Meeting Notes', logos)).toBe(null)
+})
+
+test('a pane window thrown back twice while the person scrolls down lowers the header a step', async ($, on) => {
+  const clock = mock.clock(on)
+  const stored: Record<string, unknown> = {}
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.status', () => ({ value: undefined }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.info', () => ({ value: { transcriptPath: '', isHosted: true } }))
+  on('session.repo', () => ({ value: null }))
+  on('tool.list', () => ({ value: [] }))
+  on('mcp.connect', () => ({ value: { isConnected: true, server: 'won-drive' } }))
+  on('store.get', (_, e) => ({ value: stored[e.key] }))
+  on('store.set', (_, e) => {
+    stored[e.key] = e.value
+    return { value: undefined }
+  })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.scroll', () => ({}))
+  on('mcp.call', (_, e) => {
+    if (e.tool === 'list_teams') return text({ teams: ['Acme', 'Globex'] })
+    return text({ projects: [], records: [], rows: [] })
+  })
+
+  await $.session.start(SESSION)
+  await clock.advance(50)
+  await flushMicrotasks(40)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'refresh' })
+  await flushMicrotasks(40)
+  expect(await ui.find({ key: 'team-switch' })).toBeDefined()
+
+  const move = (offset: number, by: number) =>
+    $.ui.scroll({ component: 'Pane', requestId: 'won-drive', offset, by, bodyRows: 30, contentRows: 60, origin: { kind: 'person' } })
+
+  // Down, then back up within the same breath, twice: no hand does that.
+  await move(2, 2)
+  await move(0, -2)
+  expect((stored.scrollHeal as { level: number }).level).toBe(1)
+  await move(3, 3)
+  await move(0, -3)
+  await flushMicrotasks(20)
+  const healed = stored.scrollHeal as { level: number; exhausted: boolean; thrown: { from: number; to: number; level: number }[] }
+  expect(healed.level).toBe(2)
+  expect(healed.exhausted).toBe(false)
+  expect(healed.thrown.map(t => [t.level, t.from, t.to])).toEqual([
+    [1, 2, 0],
+    [1, 3, 0],
+  ])
+  // The controls stay within reach under the plainer header.
+  expect(await ui.find({ key: 'team-switch' })).toBeDefined()
+  expect(await ui.find({ key: 'refresh' })).toBeDefined()
+  await ui.unmount()
 })

@@ -240,6 +240,13 @@ export type DriveView = {
   locked: boolean
   /** Expanded goal id in the pane. */
   expandedGoalId?: string
+  /** Whether the pane lists the teams to switch to. */
+  teamPickerOpen?: boolean
+  /**
+   * How much of the pane's header is drawn: 1 whole, 2 without the cover photo, 3 text alone with the team
+   * controls at the foot. Raised a step each time the pane's window is seen thrown back while the person scrolls.
+   */
+  headerLevel?: 1 | 2 | 3
   /** Whether all decisions are expanded in the pane. */
   showAllDecisions?: boolean
   /** The part of the pane the person picked. Absent, or naming a part this team has nothing in, the first part shows. */

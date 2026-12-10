@@ -439,7 +439,7 @@ async function refreshChat(
 }
 
 const SCROLL_TRACE_KEY = 'scrollTrace'
-const SCROLL_TRACE_MAX = 80
+const SCROLL_TRACE_MAX = 200
 type ScrollTraceEntry = Record<string, string | number | boolean | undefined>
 const scrollTrace: { entries: ScrollTraceEntry[]; pending: boolean } = { entries: [], pending: false }
 
@@ -456,6 +456,55 @@ function traceScroll($: EngineInterface, entry: ScrollTraceEntry): void {
     scrollTrace.pending = false
     void $.store.set(SCROLL_TRACE_KEY, { at: Date.now(), entries: scrollTrace.entries }).catch(() => undefined)
   })
+}
+
+const SCROLL_HEAL_KEY = 'scrollHeal'
+/** A move back up this soon after a move down is not a person's: a hand cannot turn a wheel round within it. */
+const THROWN_BACK_MS = 60
+const THROWN_BACK_WITHIN_MS = 10_000
+type ThrownBack = { at: number; level: number; from: number; to: number }
+const heal: { level: 1 | 2 | 3; exhausted: boolean; thrown: ThrownBack[]; loaded: boolean } = {
+  level: 1,
+  exhausted: false,
+  thrown: [],
+  loaded: false,
+}
+let lastPersonMove: { at: number; by: number; offset: number } | undefined
+
+/** Reads back which header this machine's app was last found to scroll under. */
+async function loadHeal($: EngineInterface): Promise<void> {
+  if (heal.loaded) return
+  heal.loaded = true
+  const saved = (await $.store.get(SCROLL_HEAL_KEY).catch(() => undefined)) as
+    | { level?: unknown; exhausted?: unknown; thrown?: unknown }
+    | undefined
+  if (saved && (saved.level === 1 || saved.level === 2 || saved.level === 3)) heal.level = saved.level
+  if (saved && saved.exhausted === true) heal.exhausted = true
+  if (saved && Array.isArray(saved.thrown)) heal.thrown = (saved.thrown as ThrownBack[]).slice(-40)
+  if ((await read($, view)).headerLevel !== heal.level) await patch($, { headerLevel: heal.level })
+}
+
+/**
+ * The app has been seen throwing the pane's window back to its top a frame after a move down. Seen twice running
+ * under one header, the next plainer header is drawn; with none left the whole header returns and no more is tried.
+ */
+async function noteThrownBack($: EngineInterface, from: number, to: number): Promise<void> {
+  await loadHeal($)
+  const at = Date.now()
+  heal.thrown.push({ at, level: heal.level, from, to })
+  if (heal.thrown.length > 40) heal.thrown.splice(0, heal.thrown.length - 40)
+  const running = heal.thrown.filter(t => t.level === heal.level && at - t.at <= THROWN_BACK_WITHIN_MS).length
+  if (!heal.exhausted && running >= 2) {
+    if (heal.level < 3) heal.level = (heal.level + 1) as 2 | 3
+    else {
+      heal.level = 1
+      heal.exhausted = true
+    }
+    await patch($, { headerLevel: heal.level, teamPickerOpen: false })
+  }
+  await $.store
+    .set(SCROLL_HEAL_KEY, { level: heal.level, exhausted: heal.exhausted, thrown: heal.thrown })
+    .catch(() => undefined)
 }
 
 let chatWatch: { cancel: () => void } | undefined
@@ -1180,6 +1229,7 @@ export const register: Register = (on, rawOptions) => {
       }),
     ])
     await patch($, { darkMode, panelChatReady: panelToken !== null })
+    await loadHeal($).catch(() => undefined)
 
     // Non-blocking auto-open on launch (single-team accounts and matched repos).
     if (options.panel === 'auto') {
@@ -1278,6 +1328,7 @@ export const register: Register = (on, rawOptions) => {
 
   // The person's scrolling is the engine's to land: every move is passed on as asked, and only noted.
   on('ui.scroll', { requestId: PANE }, async ($, e, next) => {
+    const at = Date.now()
     const result = await next(e)
     traceScroll($, {
       kind: e.origin.kind,
@@ -1286,7 +1337,22 @@ export const register: Register = (on, rawOptions) => {
       bodyRows: e.bodyRows,
       contentRows: e.contentRows,
       deny: result.deny,
+      header: heal.level,
     })
+    if (e.origin.kind === 'person') {
+      const before = lastPersonMove
+      lastPersonMove = { at, by: e.by, offset: e.offset }
+      if (before && before.by > 0 && e.by < 0 && at - before.at <= THROWN_BACK_MS) {
+        await noteThrownBack($, before.offset, e.offset).catch(() => undefined)
+      }
+    }
+    return result
+  })
+
+  // Where the keyboard goes in the pane is the engine's too: noted beside the moves, never changed.
+  on('ui.focus', { requestId: PANE }, async ($, e, next) => {
+    const result = await next(e)
+    traceScroll($, { kind: 'focus', origin: e.origin.kind, element: e.element, plugin: e.plugin, deny: result.deny })
     return result
   })
 
@@ -1307,7 +1373,6 @@ export const register: Register = (on, rawOptions) => {
       Box: table.Box,
       Text: table.Text,
       Button: table.Button,
-      Select: table.Select,
       Link: table.Link,
       Input: table.Input,
       Markdown: table.Markdown,
@@ -1317,7 +1382,11 @@ export const register: Register = (on, rawOptions) => {
 
     const actions = {
       onRefresh: () => load($, options, { background: false }),
+      onToggleTeamPicker: async () => {
+        await update($, view, now => ({ ...now, teamPickerOpen: !now.teamPickerOpen }))
+      },
       onSelectTeam: async (team: string) => {
+        if (v.teamPickerOpen) await patch($, { teamPickerOpen: false })
         if (!team || team === v.team) return
         await $.store.set(TEAM_KEY, team)
         await loadTeamData($, team, options)
