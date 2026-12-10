@@ -2,6 +2,8 @@ export type Project = {
   project: string
   title: string
   folder?: string
+  /** When the Project last changed (ISO). */
+  updated?: string
   sections: string[]
 }
 
@@ -254,6 +256,8 @@ export type DriveView = {
   agentAvatarDataUrl?: string
   /** Connected source names (from card or MCP list_sources). */
   sources: string[]
+  /** Each source's logo as a `data:` URL, by source name, where Drive has one. */
+  sourceLogos?: Record<string, string>
   /** Recent Shopify daily sales (trailing 35d, supporting MTD, 7d WoW, Yesterday, and 30d trend). */
   sales?: TeamSales
   /** Error text when a team has Shopify connected but the sales read failed. */

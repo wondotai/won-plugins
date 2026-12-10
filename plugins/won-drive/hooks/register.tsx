@@ -24,6 +24,8 @@ import {
   readGoals,
   readSales,
   readSourceNames,
+  readProviderLogos,
+  sourceLogoFile,
   readTeamCard,
   readTeamCardImages,
   readTeamScorecard,
@@ -44,6 +46,7 @@ import { barView } from './views/bar'
 import { paneView, widgetView } from './views/pane'
 
 const DRIVE_ORIGIN = 'https://drive.won.ai'
+const SOURCE_LOGO_MAX_CHARS = 60_000
 const TEAMS_URL = `${DRIVE_ORIGIN}/api/connected-apps/teams`
 const TEAM_CARD_URL = `${TEAMS_URL}/card`
 const TEAM_IMAGE_URL = `${TEAMS_URL}/image`
@@ -55,6 +58,7 @@ const PANEL_CHANNEL_POST_URL = `${DRIVE_ORIGIN}/api/connected-apps/channel/post`
 const MAX_LOGO_B64 = 25_000
 const MAX_AVATAR_B64 = 48_000
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
+const LOGO_TYPES = new Set([...IMAGE_TYPES, 'image/svg+xml'])
 
 const PANE = 'won-drive'
 const TITLE = 'Won Drive'
@@ -145,6 +149,7 @@ const CHAT_CONSENT_REFUSAL = "This app's sign-in does not let it read"
 const CHAT_OUTSIDE = "Slack does not have you in this team's channel. Join it in Slack to read it here."
 const CHAT_CONNECT_SLACK = "Connect your Slack account on the team's channel page in Won Drive to write here."
 const CHAT_CHECK_MS = 30_000
+const CHAT_UNREAD = "The channel didn't load. Press ↻ to try again."
 
 /** No Drive connection answers until the person signs in. */
 class SignInNeeded extends Error {
@@ -314,6 +319,7 @@ async function fetchImageDataUrl(
   url: string,
   token: string | null,
   maxBase64Chars: number,
+  types: ReadonlySet<string> = IMAGE_TYPES,
 ): Promise<{ dataUrl: string; aspect?: number } | null> {
   try {
     const feed = $.http.stream(
@@ -338,7 +344,7 @@ async function fetchImageDataUrl(
     const res = await feed.result
     if (!res.ok || chunks.length === 0) return null
     const contentType = (res.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase() ?? ''
-    if (!IMAGE_TYPES.has(contentType)) return null
+    if (!types.has(contentType)) return null
     const bytes = decodeBase64Chunks(chunks)
     const b64 = chunks.length === 1 ? chunks[0]! : encodeBase64(bytes)
     if (b64.length > maxBase64Chars) return null
@@ -396,7 +402,10 @@ async function readTeamChat(
     const state = (answer as { state?: unknown } | null)?.state
     return state === 'outside' ? { chatNote: CHAT_OUTSIDE } : {}
   } catch (error) {
-    return reason(error).startsWith(CHAT_CONSENT_REFUSAL) ? { chatNote: CHAT_SIGN_IN } : null
+    const said = reason(error)
+    if (said.startsWith(CHAT_CONSENT_REFUSAL)) return { chatNote: CHAT_SIGN_IN }
+    // A Drive with no channel tool has no channel to show; any other failure is a read to try again.
+    return /^Unknown tool\b/.test(said) ? {} : null
   }
 }
 
@@ -655,6 +664,42 @@ async function replyChat(
   }
 }
 
+/** Draws each source with Drive's logo for its provider: one read of Drive's public logo list, then each logo once. */
+async function loadSourceLogos($: EngineInterface, team: string, sources: readonly string[]): Promise<void> {
+  if (sources.length === 0) return
+  try {
+    const listed = await $.http.fetch(`${DRIVE_ORIGIN}/connections/logos.json`, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+    })
+    if (!listed.ok) return
+    const logos = readProviderLogos(JSON.parse(listed.text))
+    const files = new Map<string, string>()
+    for (const source of sources) {
+      const file = sourceLogoFile(source, logos)
+      if (file) files.set(source, file)
+    }
+    const drawn = new Map<string, Promise<string | null>>()
+    const pairs = await Promise.all(
+      [...files].map(async ([source, file]) => {
+        if (!drawn.has(file)) {
+          drawn.set(
+            file,
+            fetchImageDataUrl($, `${DRIVE_ORIGIN}/connections/${file}`, null, SOURCE_LOGO_MAX_CHARS, LOGO_TYPES).then(
+              image => image?.dataUrl ?? null,
+            ),
+          )
+        }
+        return [source, await drawn.get(file)!] as const
+      }),
+    )
+    const sourceLogos = Object.fromEntries(pairs.filter((pair): pair is readonly [string, string] => pair[1] !== null))
+    await update($, view, now => (now.team === team ? { ...now, sourceLogos } : now))
+  } catch {
+    // Unread, each source keeps its monogram.
+  }
+}
+
 /** Loads a team's full Build 28 panel: card, sources, MTD Shopify sales, Roadmap goals & activity, Projects. */
 async function loadTeamData(
   $: EngineInterface,
@@ -672,6 +717,7 @@ async function loadTeamData(
     logoAspect: undefined,
     agentAvatarDataUrl: undefined,
     sources: [],
+    sourceLogos: undefined,
     sales: undefined,
     salesError: undefined,
     salesWindow: undefined,
@@ -868,6 +914,9 @@ async function loadTeamData(
         priorSessionsAnswer,
       ) ?? undefined
 
+    // One failed read of the channel must not take the Chat tab away: read it once more, then say it did not load.
+    const chat = chatAnswer ?? (await readTeamChat($, team))
+    if ((await read($, view)).team !== team) return
     const ready = await patch($, {
       status: 'ready',
       card: card ?? undefined,
@@ -882,11 +931,12 @@ async function loadTeamData(
       goals,
       activity,
       projects,
-      chat: chatAnswer?.chat,
-      chatNote: chatAnswer?.chatNote,
+      chat: chat?.chat,
+      chatNote: chat === null ? CHAT_UNREAD : chat.chatNote,
     })
     showStatus($, ready, options)
     if (ready.chat || ready.chatNote) watchChat($, team)
+    void loadSourceLogos($, team, sources)
   } catch (error) {
     if ((await read($, view)).team === team) {
       await patch($, { status: 'error', error: reason(error) })

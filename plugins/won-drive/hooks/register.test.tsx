@@ -8,6 +8,8 @@ import {
   goalPrompt,
   readSales,
   shopifyPeriodMetrics,
+  readProviderLogos,
+  sourceLogoFile,
   sparklinePoints,
   ytdDateBounds,
 } from './logic/panel'
@@ -1601,4 +1603,23 @@ test('inline thread replies send replyToken through the panel endpoint and refre
   expect(calls.filter(c => c.tool === 'post_team_channel')).toHaveLength(0)
 
   await ui.unmount()
+})
+
+test('each source takes the logo of the provider its name starts with, and a name no logo starts keeps none', () => {
+  const logos = readProviderLogos({
+    logos: [
+      { file: 'google.svg', hosts: ['google.com'] },
+      { file: 'google-analytics.svg', hosts: ['analyticsdata.googleapis.com'] },
+      { file: 'google-drive.svg', hosts: ['www.googleapis.com/drive'], name: 'Google Drive' },
+      { file: 'facebook.svg', hosts: ['graph.facebook.com'] },
+      { file: 'bigquery.svg', hosts: ['bigquery.googleapis.com'] },
+      { file: '../evil.svg', hosts: ['evil.com'] },
+    ],
+  })
+  expect(logos.length).toBe(5)
+  expect(sourceLogoFile('Google Analytics', logos)).toBe('google-analytics.svg')
+  expect(sourceLogoFile('Google Drive', logos)).toBe('google-drive.svg')
+  expect(sourceLogoFile('Facebook Ads Library', logos)).toBe('facebook.svg')
+  expect(sourceLogoFile('BigQuery', logos)).toBe('bigquery.svg')
+  expect(sourceLogoFile('Meeting Notes', logos)).toBe(null)
 })

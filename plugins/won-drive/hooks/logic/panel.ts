@@ -1547,3 +1547,39 @@ export function ytdCompareSvg(
     : ''
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}"><defs><linearGradient id="yg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${safeStroke}" stop-opacity="0.2"/><stop offset="100%" stop-color="${safeStroke}" stop-opacity="0"/></linearGradient></defs>${priorLine}${currentLine}${dot}</svg>`
 }
+
+export type ProviderLogoEntry = { file: string; hosts: string[]; name?: string }
+
+/** Drive's provider logo list (`/connections/logos.json`), kept to entries with a file and hosts. */
+export function readProviderLogos(answer: unknown): ProviderLogoEntry[] {
+  if (!isRecord(answer) || !Array.isArray(answer.logos)) return []
+  return answer.logos.flatMap(entry => {
+    if (!isRecord(entry) || typeof entry.file !== 'string' || !/^[a-z0-9-]+\.(svg|png)$/.test(entry.file)) return []
+    const hosts = Array.isArray(entry.hosts) ? entry.hosts.filter((h): h is string => typeof h === 'string') : []
+    return [{ file: entry.file, hosts, ...(typeof entry.name === 'string' ? { name: entry.name } : {}) }]
+  })
+}
+
+const squash = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+/**
+ * The logo file for a source by its name: the longest provider word ("google-analytics", "facebook", a host's
+ * first label, a product name) that the name starts with. Null when none does.
+ */
+export function sourceLogoFile(source: string, logos: readonly ProviderLogoEntry[]): string | null {
+  const name = squash(source)
+  let best: { file: string; length: number } | null = null
+  for (const logo of logos) {
+    const words = [
+      logo.file.replace(/\.[a-z]+$/, ''),
+      ...(logo.name ? [logo.name] : []),
+      ...logo.hosts.map(host => host.split('/')[0]!.split('.')[0]!).filter(label => label !== 'www' && label !== 'api'),
+    ]
+    for (const word of words.map(squash)) {
+      if (word.length >= 3 && name.startsWith(word) && (best === null || word.length > best.length)) {
+        best = { file: logo.file, length: word.length }
+      }
+    }
+  }
+  return best?.file ?? null
+}

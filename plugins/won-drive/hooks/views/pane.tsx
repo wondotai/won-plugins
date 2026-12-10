@@ -446,7 +446,7 @@ export function paneView(
   }
 
   const renderPeriodValue = (value: string | null, change: number | null, direction: string | null) => (
-    <Box flexDirection="row" alignItems="center" gap="xs" width="33%" flexGrow={1}>
+    <Box flexDirection="column" alignItems="center" gap={0} width="24%" flexGrow={1}>
       <Text size="footnote" weight="semibold" tabular>
         {value ?? '—'}
       </Text>
@@ -454,6 +454,7 @@ export function paneView(
         <Text
           size="caption"
           tabular
+         
           color={toneColor(change, direction)}
           dimColor={scorecardChangeTone(change, direction) === 'neutral'}
         >
@@ -930,9 +931,10 @@ export function paneView(
             ) : (
               <Text color={accent}>{textSparkline(ytdSeries?.current ?? [])}</Text>
             ))}
-          <Box flexDirection="row" justifyContent="space-between" gap="xs">
-            {(['YTD', 'QTD', 'MTD'] as const).map(period => (
-              <Box key={`period-head:${period}`} width="33%" flexGrow={1}>
+          <Box flexDirection="row" alignItems="flex-end" gap="xs">
+            <Box width="28%" flexShrink={0} />
+            {(['Year to date', 'Quarter to date', 'Month to date'] as const).map(period => (
+              <Box key={`period-head:${period}`} width="24%" flexGrow={1} alignItems="center">
                 <Text size="caption" dimColor>
                   {period}
                 </Text>
@@ -940,21 +942,21 @@ export function paneView(
             ))}
           </Box>
           {dataRows.map(row => (
-            <Box key={`metric:${row.section}:${row.label}`} flexDirection="column" gap={0}>
-              <Button
-                key={`metric-ask:${row.section}:${row.label}`}
-                plain
-                onPress={() => actions.onAddToThread(periodMetricPrompt(v.team ?? '', row, scorecard?.labels))}
-              >
-                <Text size="caption" dimColor wrap="truncate-end">
-                  {row.label}
-                </Text>
-              </Button>
-              <Box flexDirection="row" justifyContent="space-between" gap="xs">
-                {renderPeriodValue(row.ytd, row.ytdChange, row.direction)}
-                {renderPeriodValue(row.qtd, row.qtdChange, row.direction)}
-                {renderPeriodValue(row.mtd, row.mtdChange, row.direction)}
+            <Box key={`metric:${row.section}:${row.label}`} flexDirection="row" alignItems="center" gap="xs">
+              <Box width="28%" flexShrink={0}>
+                <Button
+                  key={`metric-ask:${row.section}:${row.label}`}
+                  plain
+                  onPress={() => actions.onAddToThread(periodMetricPrompt(v.team ?? '', row, scorecard?.labels))}
+                >
+                  <Text size="caption" dimColor>
+                    {row.label}
+                  </Text>
+                </Button>
               </Box>
+              {renderPeriodValue(row.ytd, row.ytdChange, row.direction)}
+              {renderPeriodValue(row.qtd, row.qtdChange, row.direction)}
+              {renderPeriodValue(row.mtd, row.mtdChange, row.direction)}
             </Box>
           ))}
         </Box>
@@ -1152,14 +1154,24 @@ export function paneView(
 
       {/* Connected Sources — rounded pill chips */}
       {tab === 'sources' && (
-        <Box flexDirection="row" flexWrap="wrap" gap="xs" alignItems="center">
-          {v.sources.map(source => (
-            <Box key={`source:${source}`} borderStyle="round" borderDimColor paddingX="xs">
-              <Text size="caption" dimColor>
-                {source}
-              </Text>
-            </Box>
-          ))}
+        <Box flexDirection="row" flexWrap="wrap" gap="sm">
+          {v.sources.map(source => {
+            const logo = v.sourceLogos?.[source]
+            return (
+              <Box key={`source:${source}`} flexDirection="row" alignItems="center" gap="sm" width="47%">
+                {Svg && (
+                  <Svg
+                    source={logo ? logoSvg(logo, 20, 20) : monogramSvg(source, accent ?? '#18181b', 20)}
+                    alt=""
+                    height={20}
+                  />
+                )}
+                <Text size="footnote" wrap="truncate-end">
+                  {source}
+                </Text>
+              </Box>
+            )
+          })}
         </Box>
       )}
 
@@ -1202,23 +1214,41 @@ export function paneView(
             </Text>
           )}
           {folders.map(folder => (
-            <Box key={`folder:${folder}`} flexDirection="column" gap={0}>
+            <Box
+              key={`folder:${folder}`}
+              flexDirection="column"
+              gap="xs"
+              borderStyle="round"
+              borderDimColor
+              paddingX="sm"
+              paddingY="xs"
+            >
               {folder !== '' && (
-                <Text size="caption" dimColor>
+                <Text size="caption" weight="semibold" dimColor>
                   {folder}
                 </Text>
               )}
               {v.projects
                 .filter(p => (p.folder ?? '') === folder)
                 .map(p => (
-                  <Button key={`project:${p.project}`} plain onPress={() => actions.onOpenProject(p)}>
-                    <Text size="footnote" weight="medium">
-                      {p.title}
-                    </Text>{' '}
-                    <Text size="caption" dimColor>
-                      {p.sections.join(', ')}
-                    </Text>
-                  </Button>
+                  <Box
+                    key={`project-row:${p.project}`}
+                    flexDirection="row"
+                    justifyContent="space-between"
+                    alignItems="center"
+                    gap="sm"
+                  >
+                    <Button key={`project:${p.project}`} plain onPress={() => actions.onOpenProject(p)}>
+                      <Text size="footnote" weight="medium" wrap="truncate-end">
+                        {p.title}
+                      </Text>
+                    </Button>
+                    {p.updated && /^\d{4}-\d{2}-\d{2}/.test(p.updated) && (
+                      <Text size="caption" dimColor tabular>
+                        {monthDay(p.updated.slice(0, 10))}
+                      </Text>
+                    )}
+                  </Box>
                 ))}
             </Box>
           ))}
