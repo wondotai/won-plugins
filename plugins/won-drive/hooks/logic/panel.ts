@@ -672,20 +672,20 @@ function pctChange(current: number | null, previous: number | null): number | nu
   return (current - previous) / previous
 }
 
+/** Money as Drive's Scorecard writes it: compact from 100K ($8.6M, $169.9K), whole above $1,000, cents below. */
 function compactMoney(value: number, currency: string | null): string {
   const abs = Math.abs(value)
-  if (abs >= 10_000) {
-    return new Intl.NumberFormat('en-US', {
-      notation: 'compact',
-      maximumFractionDigits: abs >= 1_000_000 ? 2 : 1,
-      ...(currency === null ? {} : { style: 'currency', currency }),
-    }).format(value)
-  }
-  return money(value, currency)
+  return new Intl.NumberFormat('en-US', {
+    maximumFractionDigits: abs < 1_000 ? 2 : abs >= 100_000 ? 1 : 0,
+    minimumFractionDigits: abs >= 1_000_000 ? 1 : abs < 1_000 && !Number.isInteger(value) ? 2 : 0,
+    notation: abs >= 100_000 ? 'compact' : 'standard',
+    ...(currency === null ? {} : { style: 'currency', currency }),
+  }).format(value)
 }
 
+/** A count as Drive's Scorecard writes it: whole, with thousands separators. */
 function compactCount(value: number): string {
-  return Math.abs(value) >= 10_000 ? compact(value) : whole(value)
+  return whole(value)
 }
 
 function formatRate(fraction: number): string {
@@ -772,11 +772,11 @@ export function shopifyPeriodMetrics(
     {
       section: sales.source,
       label: 'AOV',
-      ytd: aov(currY) !== null ? money(aov(currY)!, curr) : null,
+      ytd: aov(currY) !== null ? compactMoney(aov(currY)!, curr) : null,
       ytdChange: pctChange(aov(currY), aov(prevY)),
-      qtd: aov(currQ) !== null ? money(aov(currQ)!, curr) : null,
+      qtd: aov(currQ) !== null ? compactMoney(aov(currQ)!, curr) : null,
       qtdChange: pctChange(aov(currQ), aov(prevQ)),
-      mtd: aov(currM) !== null ? money(aov(currM)!, curr) : null,
+      mtd: aov(currM) !== null ? compactMoney(aov(currM)!, curr) : null,
       mtdChange: pctChange(aov(currM), aov(prevM)),
       direction: 'higher-better',
       benchmark: null,

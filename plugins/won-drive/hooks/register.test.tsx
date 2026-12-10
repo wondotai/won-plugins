@@ -94,7 +94,7 @@ test('store measures run YTD, QTD and MTD through the last complete day, each ag
   const row = (label: string) => rows.find(r => r.label === label)!
   const near = (value: number | null) => (value === null ? null : Math.round(value * 1000) / 1000)
   // 342 days × $110 YTD, Oct 1–Dec 8 is 69 days, Dec 1–8 is 8 days; each +10% on last year's same days.
-  expect(net.ytd).toBe('$37.6K')
+  expect(net.ytd).toBe('$37,620')
   expect(net.qtd).toBe('$7,590')
   expect(net.mtd).toBe('$880')
   expect([net.ytdChange, net.qtdChange, net.mtdChange].map(near)).toEqual([0.1, 0.1, 0.1])
@@ -1280,17 +1280,14 @@ test('pane keeps native scrolling unlocked with equal-width tabs and progressive
   expect(await ui.find({ type: 'Markdown', text: /^Message 1:/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /^Earlier messages \(10\)$/ })).toBeDefined()
 
-  // Native scrolling is never intercepted by the plugin.
-  await $.ui.scroll({
-    component: 'Pane',
-    requestId: 'won-drive',
-    offset: 0,
-    by: -5,
-    bodyRows: 30,
-    contentRows: 60,
-    origin: { kind: 'person' },
-  })
-  expect(passedThrough.length).toBeGreaterThanOrEqual(1)
+  // On the desktop the app scrolls the pane itself: the person's scroll never reaches the engine to be drawn again.
+  const scroll = (origin: { kind: 'person' } | { kind: 'plugin'; name: string }) =>
+    $.ui.scroll({ component: 'Pane', requestId: 'won-drive', offset: 0, by: 5, bodyRows: 30, contentRows: 60, origin })
+  await scroll({ kind: 'person' })
+  expect(passedThrough.length).toBe(0)
+  // The plugin's own scroll to the newest message still reaches it.
+  await scroll({ kind: 'plugin', name: 'won-drive' })
+  expect(passedThrough.length).toBe(1)
 
   // Clicking Earlier messages reveals older history; Latest only collapses back to 6.
   await ui.press({ key: 'chat-earlier' })

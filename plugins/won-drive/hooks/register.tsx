@@ -440,6 +440,9 @@ async function refreshChat(
 
 let chatWatch: { cancel: () => void } | undefined
 
+/** The surface that last drew the pane. */
+let paneSurface: string | undefined
+
 /** While the pane shows a team's channel, reads it again twice a minute. Another part of the pane shown, nothing is read. */
 function watchChat($: EngineInterface, team: string): void {
   chatWatch?.cancel()
@@ -1257,7 +1260,14 @@ export const register: Register = (on, rawOptions) => {
   })
 
   // Full Build 28 parity Pane (dock/inline) + compact Desktop widget.
+  // The desktop app scrolls the pane itself; a scroll the engine also takes draws the pane again at the engine's
+  // own row offset, which threw the person back up. There, the person's scrolling is left to the app alone.
+  on('ui.scroll', { requestId: PANE }, ($, e, next) =>
+    paneSurface === 'desktop' && e.origin.kind === 'person' ? {} : next(e),
+  )
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    paneSurface = e.surface
     const table = $.ui.resolve(e)
     const v = await read($, view)
     const kit = {

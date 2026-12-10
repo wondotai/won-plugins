@@ -446,15 +446,14 @@ export function paneView(
   }
 
   const renderPeriodValue = (value: string | null, change: number | null, direction: string | null) => (
-    <Box flexDirection="column" alignItems="center" gap={0} width="24%" flexGrow={1}>
+    <Box flexDirection="row" justifyContent="center" alignItems="center" gap="xs" width="24%" flexGrow={1}>
       <Text size="footnote" weight="semibold" tabular>
-        {value ?? '—'}
+        {value ?? '-'}
       </Text>
       {change !== null && (
         <Text
           size="caption"
           tabular
-         
           color={toneColor(change, direction)}
           dimColor={scorecardChangeTone(change, direction) === 'neutral'}
         >
@@ -464,77 +463,35 @@ export function paneView(
     </Box>
   )
 
-  const renderPeriodCell = (
-    periodLabel: string,
-    value: string | null,
-    change: number | null,
-    direction: string | null,
-  ) => {
-    const tone = scorecardChangeTone(change, direction)
-    return (
-      <Box flexDirection="column" gap={0} width="33%" flexGrow={1}>
-        <Text size="caption" dimColor>
-          {periodLabel}
-        </Text>
-        <Box flexDirection="row" alignItems="center" gap="xs">
-          <Text size="footnote" weight="semibold" tabular>
-            {value ?? '—'}
+  const periodHeader = (keyPrefix: string) => (
+    <Box key={`${keyPrefix}-head`} flexDirection="row" alignItems="flex-end" gap="xs">
+      <Box width="28%" flexShrink={0} />
+      {(['Year to Date', 'Quarter to Date', 'Month to Date'] as const).map(period => (
+        <Box key={`${keyPrefix}-head:${period}`} flexDirection="row" justifyContent="center" width="24%" flexGrow={1}>
+          <Text size="caption" dimColor>
+            {period}
           </Text>
-          {change !== null && (
-            <Text
-              size="caption"
-              tabular
-              color={tone === 'success' ? 'success' : tone === 'error' ? 'error' : undefined}
-              dimColor={tone === 'neutral'}
-            >
-              {formatSignedPercent(change)}
-            </Text>
-          )}
         </Box>
-      </Box>
-    )
-  }
+      ))}
+    </Box>
+  )
 
-  const renderPeriodMetricCard = (
-    row: PeriodMetricRow,
-    keyPrefix: string,
-    bordered: boolean,
-    labels?: { ytd?: string; quarterToDate?: string; monthToDate?: string },
-  ) => (
-    <Box
-      key={`${keyPrefix}:${row.section}:${row.label}`}
-      flexDirection="column"
-      gap="xs"
-      {...(bordered
-        ? {
-            borderStyle: 'round' as const,
-            borderDimColor: true,
-            paddingX: 'sm' as const,
-            paddingY: 'xs' as const,
-          }
-        : {})}
-    >
-      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+  const renderMetricRow = (row: PeriodMetricRow, keyPrefix: string) => (
+    <Box key={`${keyPrefix}:${row.section}:${row.label}`} flexDirection="row" alignItems="center" gap="xs">
+      <Box width="28%" flexShrink={0}>
         <Button
           key={`${keyPrefix}-ask:${row.section}:${row.label}`}
           plain
-          onPress={() => actions.onAddToThread(periodMetricPrompt(v.team ?? '', row, labels))}
+          onPress={() => actions.onAddToThread(periodMetricPrompt(v.team ?? '', row, scorecard?.labels))}
         >
-          <Text size="caption" weight="semibold" wrap="truncate-end">
+          <Text size="caption" dimColor>
             {row.label}
           </Text>
         </Button>
-        {row.benchmark && (
-          <Text size="caption" dimColor tabular>
-            {`Target ${row.benchmark}`}
-          </Text>
-        )}
       </Box>
-      <Box flexDirection="row" justifyContent="space-between" gap="xs">
-        {renderPeriodCell('YTD', row.ytd, row.ytdChange, row.direction)}
-        {renderPeriodCell('QTD', row.qtd, row.qtdChange, row.direction)}
-        {renderPeriodCell('MTD', row.mtd, row.mtdChange, row.direction)}
-      </Box>
+      {renderPeriodValue(row.ytd, row.ytdChange, row.direction)}
+      {renderPeriodValue(row.qtd, row.qtdChange, row.direction)}
+      {renderPeriodValue(row.mtd, row.mtdChange, row.direction)}
     </Box>
   )
 
@@ -931,34 +888,8 @@ export function paneView(
             ) : (
               <Text color={accent}>{textSparkline(ytdSeries?.current ?? [])}</Text>
             ))}
-          <Box flexDirection="row" alignItems="flex-end" gap="xs">
-            <Box width="28%" flexShrink={0} />
-            {(['Year to date', 'Quarter to date', 'Month to date'] as const).map(period => (
-              <Box key={`period-head:${period}`} width="24%" flexGrow={1} alignItems="center">
-                <Text size="caption" dimColor>
-                  {period}
-                </Text>
-              </Box>
-            ))}
-          </Box>
-          {dataRows.map(row => (
-            <Box key={`metric:${row.section}:${row.label}`} flexDirection="row" alignItems="center" gap="xs">
-              <Box width="28%" flexShrink={0}>
-                <Button
-                  key={`metric-ask:${row.section}:${row.label}`}
-                  plain
-                  onPress={() => actions.onAddToThread(periodMetricPrompt(v.team ?? '', row, scorecard?.labels))}
-                >
-                  <Text size="caption" dimColor>
-                    {row.label}
-                  </Text>
-                </Button>
-              </Box>
-              {renderPeriodValue(row.ytd, row.ytdChange, row.direction)}
-              {renderPeriodValue(row.qtd, row.qtdChange, row.direction)}
-              {renderPeriodValue(row.mtd, row.mtdChange, row.direction)}
-            </Box>
-          ))}
+          {periodHeader('data')}
+          {dataRows.map(row => renderMetricRow(row, 'metric'))}
         </Box>
       )}
 
@@ -1084,14 +1015,8 @@ export function paneView(
                       paddingX="sm"
                       paddingY="xs"
                     >
-                      {rows.map(metric =>
-                        renderPeriodMetricCard(
-                          scorecardToPeriodRow(metric),
-                          'sc',
-                          false,
-                          scorecard.labels,
-                        ),
-                      )}
+                      {periodHeader(`sc:${section}`)}
+                      {rows.map(metric => renderMetricRow(scorecardToPeriodRow(metric), 'sc'))}
                     </Box>
                   )}
                 </Box>
