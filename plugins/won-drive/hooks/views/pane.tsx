@@ -34,6 +34,7 @@ import {
   monthlyRevenueSvg,
   monthToDate,
   periodMetricPrompt,
+  periodValueText,
   personBadgeSvg,
   salesSummary,
   scorecardChangeTone,
@@ -448,20 +449,28 @@ export function paneView(
   }
 
   const renderPeriodValue = (value: string | null, change: number | null, direction: string | null) => (
-    <Box flexDirection="row" justifyContent="center" alignItems="center" gap="xs" width="24%" flexGrow={1}>
-      <Text size="footnote" weight="semibold" tabular>
-        {value ?? '-'}
-      </Text>
-      {change !== null && (
-        <Text
-          size="caption"
-          tabular
-          color={toneColor(change, direction)}
-          dimColor={scorecardChangeTone(change, direction) === 'neutral'}
-        >
-          {formatSignedPercent(change)}
+    <Box flexDirection="row" alignItems="center" gap="xs" width="24%" minWidth={0} flexGrow={1}>
+      {/* Equal space on both sides keeps the metric centered under its period. */}
+      <Box width={0} minWidth={0} flexGrow={1} />
+      <Box flexShrink={0}>
+        <Text size="footnote" weight="semibold" tabular>
+          {periodValueText(value)}
         </Text>
-      )}
+      </Box>
+      <Box width={0} minWidth={0} flexGrow={1}>
+        {change !== null && (
+          <Text
+            size="caption"
+            tabular
+            wrap="truncate-end"
+            maxLines={1}
+            color={toneColor(change, direction)}
+            dimColor={scorecardChangeTone(change, direction) === 'neutral'}
+          >
+            {formatSignedPercent(change)}
+          </Text>
+        )}
+      </Box>
     </Box>
   )
 
@@ -469,7 +478,7 @@ export function paneView(
     <Box key={`${keyPrefix}-head`} flexDirection="row" alignItems="flex-end" gap="xs">
       <Box width="28%" flexShrink={0} />
       {(['Year to Date', 'Quarter to Date', 'Month to Date'] as const).map(period => (
-        <Box key={`${keyPrefix}-head:${period}`} flexDirection="row" justifyContent="center" width="24%" flexGrow={1}>
+        <Box key={`${keyPrefix}-head:${period}`} flexDirection="row" justifyContent="center" width="24%" minWidth={0} flexGrow={1}>
           <Text size="caption" dimColor>
             {period}
           </Text>

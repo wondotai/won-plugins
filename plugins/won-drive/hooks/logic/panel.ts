@@ -683,9 +683,21 @@ function compactMoney(value: number, currency: string | null): string {
   }).format(value)
 }
 
-/** A count as Drive's Scorecard writes it: whole, with thousands separators. */
 function compactCount(value: number): string {
-  return whole(value)
+  const abs = Math.abs(value)
+  if (abs < 100_000) return whole(value)
+  return new Intl.NumberFormat('en-US', {
+    notation: 'compact',
+    maximumFractionDigits: abs >= 1_000_000 ? 1 : 0,
+  }).format(value)
+}
+
+/** Older Scorecard rows can carry an unabbreviated count as display text. */
+export function periodValueText(value: string | null): string {
+  if (value === null) return '-'
+  if (!/^-?(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(value)) return value
+  const count = Number(value.replaceAll(',', ''))
+  return Math.abs(count) >= 100_000 ? compactCount(count) : value
 }
 
 function formatRate(fraction: number): string {

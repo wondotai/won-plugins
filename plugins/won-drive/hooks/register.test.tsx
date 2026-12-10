@@ -6,6 +6,7 @@ import {
   driveGoalStanding,
   formatDateRange,
   goalPrompt,
+  periodValueText,
   readSales,
   shopifyPeriodMetrics,
   readProviderLogos,
@@ -112,6 +113,23 @@ test('store measures run YTD, QTD and MTD through the last complete day, each ag
   })
   // Early January still reads 35 days, so the 30-day pulse keeps its window.
   expect(ytdDateBounds('2026-01-03').currentFrom).toBe('2025-11-29')
+})
+
+test('Scorecard counts stay exact through five digits and use whole K or one decimal M above that', () => {
+  const { rows } = shopifyPeriodMetrics({
+    source: 'Shopify',
+    currency: 'USD',
+    days: [{ day: '2026-12-08', netSales: 35_000, orders: 99_999, units: 347_219 }],
+    sessions: [{ day: '2026-12-08', sessions: 1_287_028, conversionRate: null }],
+  }, '2026-12-09')
+  expect(rows.find(row => row.label === 'Orders')?.ytd).toBe('99,999')
+  expect(rows.find(row => row.label === 'Units')?.ytd).toBe('347K')
+  expect(rows.find(row => row.label === 'Sessions')?.ytd).toBe('1.3M')
+  expect(periodValueText('142,863')).toBe('143K')
+  expect(periodValueText('100,000')).toBe('100K')
+  expect(periodValueText('4.1×')).toBe('4.1×')
+  expect(periodValueText('12.5%')).toBe('12.5%')
+  expect(periodValueText(null)).toBe('-')
 })
 
 test('pure logic: remote URL normalization, repo precedence, SHA-256, and goalPrompt', () => {
